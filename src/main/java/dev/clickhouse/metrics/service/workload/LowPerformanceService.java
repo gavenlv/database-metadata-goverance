@@ -68,7 +68,7 @@ public class LowPerformanceService {
             items = new ArrayList<>(items.subList(0, clampedLimit));
         }
 
-        String error = ok ? null : firstError;
+        String error = ok ? null : WorkloadSql.historyError(firstError);
         return new LowPerfReport(db, clampedHours, config.lowPerfMinReadRows(),
                 config.lowPerfMaxResultRatio(), items.size(), List.copyOf(items), error);
     }

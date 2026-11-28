@@ -72,12 +72,15 @@ public final class FakeClickHouseServer implements AutoCloseable {
                     event\tQueryTimeMicroseconds\t200000
                     """);
         }
+        if (sql.contains("FROM system.users")) {
+            return ok("alice\nreporter\n");
+        }
         if (sql.contains("FROM system.processes")) {
             if (sql.contains("current_database")) {
                 return ok("analytics\t1\n");
             }
             if (sql.contains("uniqExact(address)")) {
-                return ok("alice\t1\t1\n");
+                return ok("alice\t1\t1\t1024\t2.0\t10\n");
             }
             return ok("q1\talice\t127.0.0.1:5000\t2.0\t1024\t10\t2048\tSELECT 1\n");
         }
@@ -108,6 +111,13 @@ public final class FakeClickHouseServer implements AutoCloseable {
                         mutation\tanalytics\t60
                         final_sql\tlogs\t51
                         """);
+            }
+            if (sql.contains("AND user = 'alice'")) {
+                if (sql.contains("GROUP BY database")) {
+                    return ok("analytics\t9\t1\t9000\t900\t2026-11-28 10:00:00\n");
+                }
+                return ok("2026-11-28 10:00:00\tanalytics\t1500\t2048\t42\t"
+                        + "SELECT count() FROM analytics.events\n");
             }
             if (sql.contains("GROUP BY user")) {
                 return ok("alice\t10\t1\t10000\t5000\t1000\t0\t9000\t2026-11-28 10:00:00\n");

@@ -15,8 +15,10 @@ import org.springframework.stereotype.Service;
 
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Per-user workload: active queries and connections from {@code system.processes}, historical
@@ -75,7 +77,10 @@ public class UserWorkloadService {
         }
 
         boolean available = historyOk;
-        String error = available ? null : historyError;
+        String error = available ? null : WorkloadSql.historyError(historyError);
+        if (!available) {
+            configuredUsers().forEach(user -> merged.computeIfAbsent(user, MutableUser::new));
+        }
         List<UserUsage> users = merged.values().stream()
                 .map(user -> user.toUsage(available))
                 .sorted(Comparator.comparingLong(UserUsage::totalQueries).reversed()
@@ -87,8 +92,28 @@ public class UserWorkloadService {
         return new UserUsageReport(config.windowHours(), available, users, error);
     }
 
-    private NodeUsers collect(ClickHouseProperties.Node node, String historySql) {
-        List<List<String>> activeRows = List.of();
+    /**
+     * Lists the users configured on the server so the UI still has drilldown targets when
+     * query_log is disabled and no query is currently running.
+     */
+    private Set<String> configuredUsers() {
+        for (ClickHouseProperties.Node node : properties.nodes()) {
+            try {
+                Set<String> users = new LinkedHashSet<>();
+                for (List<String> row : gateway.query(node, WorkloadSql.CONFIGURED_USERS_SQL)) {
+                    if (!row.isEmpty()) {
+                        users.add(normalizeUser(Rows.cell(row, 0)));
+                    }
+                }
+                return users;
+            } catch (Exception e) {
+                log.debug("Configured users unavailable on {}: {}", node.name(), Rows.rootMessage(e));
+            }
+        }
+        return Set.of();
+    }
+
+    private NodeUsers collect(ClickHouseProperties.Node node, String historySql) {        List<List<String>> activeRows = List.of();
         List<List<String>> historyRows = List.of();
         boolean historyOk = false;
         String historyError = null;
@@ -109,16 +134,19 @@ public class UserWorkloadService {
         return new NodeUsers(parseActive(activeRows), parseHistory(historyRows), historyOk, historyError);
     }
 
-    private static Map<String, long[]> parseActive(List<List<String>> rows) {
-        Map<String, long[]> out = new HashMap<>();
+    private static Map<String, MutableUser> parseActive(List<List<String>> rows) {
+        Map<String, MutableUser> out = new HashMap<>();
         for (List<String> row : rows) {
-            if (row.size() < 3) {
+            if (row.size() < 6) {
                 continue;
             }
-            String user = normalizeUser(Rows.cell(row, 0));
-            long[] values = out.computeIfAbsent(user, key -> new long[2]);
-            values[0] += Rows.parseLong(Rows.cell(row, 1));
-            values[1] += Rows.parseLong(Rows.cell(row, 2));
+            MutableUser user = out.computeIfAbsent(normalizeUser(Rows.cell(row, 0)), MutableUser::new);
+            user.activeQueries += Rows.parseLong(Rows.cell(row, 1));
+            user.activeConnections += Rows.parseLong(Rows.cell(row, 2));
+            user.activeMemoryBytes += Rows.parseLong(Rows.cell(row, 3));
+            user.longestQuerySeconds = Math.max(user.longestQuerySeconds,
+                    Rows.parseDouble(Rows.cell(row, 4)));
+            user.activeReadRows += Rows.parseLong(Rows.cell(row, 5));
         }
         return out;
     }
@@ -142,11 +170,14 @@ public class UserWorkloadService {
         return out;
     }
 
-    private static void mergeActive(Map<String, MutableUser> merged, Map<String, long[]> active) {
-        active.forEach((user, values) -> {
+    private static void mergeActive(Map<String, MutableUser> merged, Map<String, MutableUser> active) {
+        active.forEach((user, source) -> {
             MutableUser target = merged.computeIfAbsent(user, MutableUser::new);
-            target.activeQueries += values[0];
-            target.activeConnections += values[1];
+            target.activeQueries += source.activeQueries;
+            target.activeConnections += source.activeConnections;
+            target.activeMemoryBytes += source.activeMemoryBytes;
+            target.longestQuerySeconds = Math.max(target.longestQuerySeconds, source.longestQuerySeconds);
+            target.activeReadRows += source.activeReadRows;
         });
     }
 
@@ -178,7 +209,7 @@ public class UserWorkloadService {
         return candidate.compareTo(current) > 0 ? candidate : current;
     }
 
-    private record NodeUsers(Map<String, long[]> active, Map<String, MutableUser> history,
+    private record NodeUsers(Map<String, MutableUser> active, Map<String, MutableUser> history,
                              boolean historyOk, String historyError) {
     }
 
@@ -186,6 +217,9 @@ public class UserWorkloadService {
         private final String user;
         private long activeQueries;
         private long activeConnections;
+        private long activeMemoryBytes;
+        private double longestQuerySeconds;
+        private long activeReadRows;
         private long totalQueries;
         private long failedQueries;
         private long totalTimeMs;
@@ -205,6 +239,9 @@ public class UserWorkloadService {
                     user,
                     activeQueries,
                     activeConnections,
+                    activeMemoryBytes,
+                    longestQuerySeconds > 0 ? longestQuerySeconds : null,
+                    activeReadRows,
                     historyAvailable ? totalQueries : 0,
                     historyAvailable ? failedQueries : 0,
                     historyAvailable ? totalTimeMs : 0,

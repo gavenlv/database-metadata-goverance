@@ -9,10 +9,19 @@ final class WorkloadSql {
             "database NOT IN ('system', 'information_schema', 'INFORMATION_SCHEMA')";
 
     static final String ACTIVE_USERS_SQL = """
-            SELECT user, count() AS activeQueries, uniqExact(address) AS activeAddresses
+            SELECT user,
+                   count() AS activeQueries,
+                   uniqExact(address) AS activeAddresses,
+                   sum(memory_usage) AS activeMemoryBytes,
+                   max(elapsed) AS longestQuerySeconds,
+                   sum(read_rows) AS activeReadRows
             FROM system.processes
             WHERE query NOT LIKE '%system.processes%'
             GROUP BY user
+            """;
+
+    static final String CONFIGURED_USERS_SQL = """
+            SELECT name FROM system.users
             """;
 
     static final String USER_USAGE_SQL = """
@@ -84,6 +93,33 @@ final class WorkloadSql {
             LIMIT :limit
             """;
 
+    static final String USER_DATABASE_SQL = """
+            SELECT database,
+                   count() AS totalQueries,
+                   countIf(type IN ('ExceptionWhileProcessing', 'ExceptionBeforeStart')) AS failedQueries,
+                   sum(query_duration_ms) AS totalTimeMs,
+                   sum(read_rows) AS readRows,
+                   max(event_time) AS lastSeen
+            FROM system.query_log
+            WHERE event_time >= now() - INTERVAL :hours HOUR
+              AND user = :user
+              AND type IN ('QueryFinish', 'ExceptionWhileProcessing', 'ExceptionBeforeStart')
+              AND :excluded
+            GROUP BY database
+            ORDER BY totalTimeMs DESC
+            LIMIT 50
+            """;
+
+    static final String USER_SLOW_SQL = """
+            SELECT event_time, database, query_duration_ms, memory_usage, read_rows, query
+            FROM system.query_log
+            WHERE event_time >= now() - INTERVAL :hours HOUR
+              AND user = :user
+              AND type = 'QueryFinish'
+            ORDER BY query_duration_ms DESC
+            LIMIT :limit
+            """;
+
     private WorkloadSql() {
     }
 
@@ -91,6 +127,27 @@ final class WorkloadSql {
         if (database == null) {
             return "";
         }
-        return "AND database = '" + database.replace("\\", "\\\\").replace("'", "\\'") + "'";
+        return "AND database = '" + escape(database) + "'";
+    }
+
+    static String userFilter(String user) {
+        return "'" + escape(user) + "'";
+    }
+
+    /**
+     * Replaces the raw ClickHouse error with an actionable message when query_log is not enabled.
+     */
+    static String historyError(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        if (raw.contains("query_log")) {
+            return "system.query_log is not enabled on this server; historical counters are unavailable.";
+        }
+        return raw;
+    }
+
+    private static String escape(String value) {
+        return value.replace("\\", "\\\\").replace("'", "\\'");
     }
 }

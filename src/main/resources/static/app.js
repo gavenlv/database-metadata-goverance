@@ -61,6 +61,8 @@
         usersReport: null,
         databasesReport: null,
         lowPerfReport: null,
+        userOpen: null,
+        userRequestId: 0,
         workloadRequestId: 0,
         lastWorkloadAt: 0,
         lastLowPerfAt: 0,
@@ -841,6 +843,8 @@
             ? rows.length + (rows.length === 1 ? ' user' : ' users')
             : rows.length + ' users · query_log n/a';
 
+        renderUserBreakdown(report);
+
         if (!rows.length) {
             body.innerHTML = '<tr><td colspan="10" class="empty">' +
                 esc(report.error || 'No user activity in this window.') + '</td></tr>';
@@ -849,7 +853,7 @@
 
         body.innerHTML = rows.map((user) => {
             const failed = available && user.failedQueries > 0;
-            return '<tr>' +
+            return '<tr class="row-click" data-user="' + esc(user.user) + '" title="View drilldown">' +
                 '<td class="mono">' + esc(user.user) + '</td>' +
                 '<td class="num">' + fmtInt(user.activeQueries) + '</td>' +
                 '<td class="num">' + fmtInt(user.activeConnections) + '</td>' +
@@ -863,6 +867,158 @@
                 '<td class="mono">' + (available ? esc(shortTime(user.lastSeen)) : '—') + '</td>' +
                 '</tr>';
         }).join('');
+    }
+
+    function renderUserBreakdown(report) {
+        const users = report.users || [];
+        const live = users.filter((user) =>
+            (Number(user.activeQueries) || 0) + (Number(user.activeConnections) || 0) +
+            (Number(user.activeMemoryBytes) || 0) > 0
+        );
+        $('userBreakdownBadge').textContent =
+            live.length + (live.length === 1 ? ' user live' : ' users live');
+
+        renderBarList($('breakdownConnections'),
+            users.map((user) => ({label: user.user, value: user.activeConnections})),
+            fmtInt, 'No active connections.');
+        renderBarList($('breakdownRunning'),
+            users.map((user) => ({label: user.user, value: user.activeQueries})),
+            fmtInt, 'No running queries.');
+        renderBarList($('breakdownMemory'),
+            users.map((user) => ({label: user.user, value: user.activeMemoryBytes})),
+            fmtBytes, 'No active memory.');
+    }
+
+    function renderBarList(container, items, format, emptyText) {
+        const rows = items
+            .filter((item) => isNum(item.value) && Number(item.value) > 0)
+            .sort((a, b) => Number(b.value) - Number(a.value))
+            .slice(0, 6);
+        if (!rows.length) {
+            container.innerHTML = '<div class="empty">' + esc(emptyText) + '</div>';
+            return;
+        }
+        const max = Math.max.apply(null, rows.map((item) => Number(item.value))) || 1;
+        container.innerHTML = rows.map((item) => {
+            const width = Math.max(2, (Number(item.value) / max) * 100);
+            return '<div class="bar-row">' +
+                '<span class="bar-label" title="' + esc(item.label) + '">' + esc(item.label) + '</span>' +
+                '<div class="bar-track"><span style="width:' + width.toFixed(1) + '%"></span></div>' +
+                '<b>' + esc(format(item.value)) + '</b>' +
+                '</div>';
+        }).join('');
+    }
+
+    function openUser(user) {
+        state.userOpen = user;
+        state.userRequestId += 1;
+        $('userModalTitle').textContent = user;
+        $('userModalSub').textContent = 'Live counters and query-log drilldown';
+        $('userModal').hidden = false;
+        document.body.classList.add('modal-open');
+        loadUserDrilldown();
+    }
+
+    function closeUser() {
+        state.userOpen = null;
+        state.userRequestId += 1;
+        $('userModal').hidden = true;
+        if (!state.anomalyOpenRule) {
+            document.body.classList.remove('modal-open');
+        }
+    }
+
+    async function loadUserDrilldown() {
+        const user = state.userOpen;
+        if (!user) {
+            return;
+        }
+        const requestId = ++state.userRequestId;
+        $('userModalCount').textContent = '…';
+        $('userSummary').innerHTML = '';
+        $('userDatabases').innerHTML = '<div class="empty">Loading…</div>';
+        $('userQueries').innerHTML = '<div class="empty">Loading…</div>';
+
+        try {
+            const detail = await getJSON('/api/workload/users/' + encodeURIComponent(user) +
+                '?hours=24&limit=10');
+            if (requestId !== state.userRequestId) {
+                return;
+            }
+            renderUserDrilldown(detail);
+        } catch (error) {
+            if (requestId !== state.userRequestId) {
+                return;
+            }
+            console.error(error);
+            $('userModalCount').textContent = 'Error';
+            $('userDatabases').innerHTML =
+                '<div class="empty">Failed to load user drilldown.</div>';
+            $('userQueries').innerHTML = '';
+        }
+    }
+
+    function renderUserDrilldown(detail) {
+        const summary = detail.summary;
+        const available = detail.historyAvailable;
+        $('userModalWindow').textContent = 'past ' + detail.windowHours + ' h';
+        $('userModalCount').textContent = available
+            ? (detail.slowQueries || []).length + ' slow queries'
+            : 'query_log unavailable';
+
+        $('userSummary').innerHTML = summary ? [
+            summaryCard('Running', fmtInt(summary.activeQueries)),
+            summaryCard('Connections', fmtInt(summary.activeConnections)),
+            summaryCard('Active memory', fmtBytes(summary.activeMemoryBytes)),
+            summaryCard('Queries', available ? fmtInt(summary.totalQueries) : '—'),
+            summaryCard('Failed', available ? fmtInt(summary.failedQueries) : '—'),
+            summaryCard('Avg duration', available ? fmtMillis(summary.avgDurationMs) : '—')
+        ].join('') : '<div class="empty">No live data for this user.</div>';
+
+        if (detail.error) {
+            $('userDatabases').innerHTML = '<div class="empty">' + esc(detail.error) + '</div>';
+            $('userQueries').innerHTML = '';
+            return;
+        }
+
+        const databases = detail.databases || [];
+        $('userDatabases').innerHTML = databases.length
+            ? '<table><thead><tr><th>Database</th><th class="num">Queries</th>' +
+              '<th class="num">Failed</th><th class="num">Time sum</th>' +
+              '<th class="num">Read rows</th><th>Last seen</th></tr></thead><tbody>' +
+              databases.map((row) => '<tr>' +
+                  '<td class="mono">' + esc(row.database) + '</td>' +
+                  '<td class="num">' + fmtInt(row.totalQueries) + '</td>' +
+                  '<td class="num' + (row.failedQueries > 0 ? ' neg' : '') + '">' +
+                  fmtInt(row.failedQueries) + '</td>' +
+                  '<td class="num">' + fmtMillis(row.totalTimeMs) + '</td>' +
+                  '<td class="num">' + fmtInt(row.readRows) + '</td>' +
+                  '<td class="mono">' + esc(shortTime(row.lastSeen)) + '</td>' +
+                  '</tr>').join('') +
+              '</tbody></table>'
+            : '<div class="empty">No query-log activity for this user.</div>';
+
+        const queries = detail.slowQueries || [];
+        $('userQueries').innerHTML = queries.length
+            ? '<table><thead><tr><th>Time</th><th>Database</th><th class="num">Duration</th>' +
+              '<th class="num">Memory</th><th class="num">Rows read</th><th>Query</th>' +
+              '</tr></thead><tbody>' +
+              queries.map((query) => '<tr>' +
+                  '<td class="mono">' + esc(shortTime(query.eventTime)) + '</td>' +
+                  '<td class="mono">' + esc(query.database) + '</td>' +
+                  '<td class="num">' + fmtElapsed(query.durationSeconds) + '</td>' +
+                  '<td class="num">' + fmtBytes(query.memoryBytes) + '</td>' +
+                  '<td class="num">' + fmtInt(query.readRows) + '</td>' +
+                  '<td><div class="query-text" title="' + esc(query.query) + '">' +
+                  esc(query.query) + '</div></td>' +
+                  '</tr>').join('') +
+              '</tbody></table>'
+            : '<div class="empty">No completed queries for this user.</div>';
+    }
+
+    function summaryCard(label, value) {
+        return '<div class="summary-card"><span>' + esc(label) + '</span><b>' +
+            esc(value) + '</b></div>';
     }
 
     function renderDatabases(report) {
@@ -939,6 +1095,9 @@
             state.databasesReport = databases;
             renderUsers(users);
             renderDatabases(databases);
+            if (state.userOpen) {
+                loadUserDrilldown();
+            }
         } catch (error) {
             console.error(error);
             $('usersBadge').textContent = 'error';
@@ -1072,14 +1231,28 @@
         $('anomalyClose').addEventListener('click', closeAnomaly);
         document.querySelector('[data-anomaly-close]').addEventListener('click', closeAnomaly);
         document.addEventListener('keydown', (event) => {
-            if (event.key === 'Escape' && state.anomalyOpenRule) {
-                closeAnomaly();
+            if (event.key === 'Escape') {
+                if (state.anomalyOpenRule) {
+                    closeAnomaly();
+                }
+                if (state.userOpen) {
+                    closeUser();
+                }
             }
         });
         $('anomalyDbSelect').addEventListener('change', (event) => {
             state.anomalyDatabase = event.target.value;
             loadAnomalyDetail();
         });
+
+        $('usersBody').addEventListener('click', (event) => {
+            const row = event.target.closest('[data-user]');
+            if (row) {
+                openUser(row.dataset.user);
+            }
+        });
+        $('userClose').addEventListener('click', closeUser);
+        document.querySelector('[data-user-close]').addEventListener('click', closeUser);
 
         let resizeTimer = null;
         window.addEventListener('resize', () => {

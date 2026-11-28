@@ -1295,3 +1295,127 @@ body.modal-open {
         height: 210px;
     }
 }
+
+/* ---------------------------------------------------------------- user breakdown */
+
+.breakdown-panel {
+    margin-bottom: 16px;
+}
+
+.breakdown-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 22px;
+}
+
+.breakdown-col h3 {
+    margin: 0 0 10px;
+    font-size: 10px;
+    font-weight: 650;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--muted);
+}
+
+.bar-list {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+}
+
+.bar-row {
+    display: grid;
+    grid-template-columns: 92px 1fr auto;
+    align-items: center;
+    gap: 10px;
+    font-size: 12px;
+}
+
+.bar-label {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    color: var(--text);
+}
+
+.bar-track {
+    height: 8px;
+    border-radius: 999px;
+    background: var(--track);
+    overflow: hidden;
+}
+
+.bar-track span {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: linear-gradient(90deg, var(--accent), var(--amber));
+}
+
+.bar-row b {
+    font-variant-numeric: tabular-nums;
+    color: var(--muted);
+    font-weight: 600;
+}
+
+tr.row-click {
+    cursor: pointer;
+}
+
+tr.row-click:hover td {
+    background: var(--row-hover);
+}
+
+.user-summary {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 10px;
+}
+
+.summary-card {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--inset);
+}
+
+.summary-card span {
+    font-size: 9.5px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+}
+
+.summary-card b {
+    font-size: 15px;
+    font-weight: 600;
+}
+
+.drawer-section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.drawer-section h3 {
+    margin: 0;
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+}
+
+.drawer-section .drawer-table {
+    flex: none;
+    max-height: 280px;
+}
+
+@media (max-width: 900px) {
+    .breakdown-grid,
+    .user-summary {
+        grid-template-columns: 1fr;
+    }
+}

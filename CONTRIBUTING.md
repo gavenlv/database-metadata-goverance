@@ -57,6 +57,7 @@ src/main/java/dev/clickhouse/metrics/
       AnomalyRuleRegistry.java        规则注册与 UNION 拼接
     workload/
       UserWorkloadService.java        按用户
+      UserDrilldownService.java       单用户下钻（按库 / 最慢查询）
       DatabaseWorkloadService.java    按数据库
       LowPerformanceService.java      低效查询
       WorkloadSql.java                工作负载 SQL
@@ -281,6 +282,7 @@ flowchart TB
 | 方法 | 路径 | 参数 | 返回 |
 | --- | --- | --- | --- |
 | GET | `/api/workload/users` | 无 | 按用户：活跃、查询量、失败、耗时、读写行、峰值内存 |
+| GET | `/api/workload/users/{user}` | `hours`、`limit` | 单用户下钻：活跃计数、按数据库拆分、最慢查询 |
 | GET | `/api/workload/databases` | 无 | 按库：表数、part、存储、查询量、耗时、用户数 |
 | GET | `/api/workload/low-performance` | `database`(可选)、`hours`(24)、`limit`(50) | 扫描多、返回少的 SQL |
 
@@ -428,6 +430,7 @@ mvn -Dtest=DegradedApiAcceptanceTest test
 | `MetricsServiceTest` | 快照聚合、totals、活跃查询、历史、表缓存、节点离线降级 |
 | `AnomalyServiceTest` | 阈值与 breach、按库聚合、query_log 缺失降级、404、参数收敛、时间序列补桶、汇总缓存 |
 | `UserWorkloadServiceTest` | 活跃与历史用户合并、query_log 缺失时保留活跃 |
+| `UserDrilldownServiceTest` | 单用户按库拆分、最慢查询排序、query_log 缺失降级 |
 | `DatabaseWorkloadServiceTest` | 存储、活跃与历史数据库合并 |
 | `LowPerformanceServiceTest` | 低效查询排序与比例、数据库转义、query_log 缺失 |
 

@@ -147,7 +147,18 @@ class ApiAcceptanceTest {
         assertThat(users.get("historyAvailable").asBoolean()).isTrue();
         assertThat(users.get("users").get(0).get("user").asText()).isEqualTo("alice");
         assertThat(users.get("users").get(0).get("activeQueries").asLong()).isEqualTo(1);
+        assertThat(users.get("users").get(0).get("activeConnections").asLong()).isEqualTo(1);
+        assertThat(users.get("users").get(0).get("activeMemoryBytes").asLong()).isEqualTo(1024);
+        assertThat(users.get("users").get(0).get("activeReadRows").asLong()).isEqualTo(10);
+        assertThat(users.get("users").get(0).get("longestQuerySeconds").asDouble()).isEqualTo(2.0);
         assertThat(users.get("users").get(0).get("totalQueries").asLong()).isEqualTo(10);
+
+        JsonNode drilldown = json(get("/api/workload/users/alice?hours=24&limit=10").body());
+        assertThat(drilldown.get("historyAvailable").asBoolean()).isTrue();
+        assertThat(drilldown.get("summary").get("user").asText()).isEqualTo("alice");
+        assertThat(drilldown.get("databases").get(0).get("database").asText()).isEqualTo("analytics");
+        assertThat(drilldown.get("databases").get(0).get("totalQueries").asLong()).isEqualTo(9);
+        assertThat(drilldown.get("slowQueries").get(0).get("durationSeconds").asDouble()).isEqualTo(1.5);
 
         JsonNode databases = json(get("/api/workload/databases").body());
         assertThat(databases.get("historyAvailable").asBoolean()).isTrue();

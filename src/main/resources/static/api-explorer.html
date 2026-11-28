@@ -535,6 +535,18 @@
                 params: []
             },
             {
+                id: 'workload-user-detail',
+                group: 'Workload',
+                method: 'GET',
+                path: '/api/workload/users/{user}',
+                desc: 'Per-user drilldown: live counters, per-database usage and slowest queries.',
+                params: [
+                    {name: 'user', in: 'path', type: 'text', default: 'default'},
+                    {name: 'hours', type: 'number', default: '24', min: 1, max: 168},
+                    {name: 'limit', type: 'number', default: '10', min: 1, max: 100}
+                ]
+            },
+            {
                 id: 'workload-databases',
                 group: 'Workload',
                 method: 'GET',

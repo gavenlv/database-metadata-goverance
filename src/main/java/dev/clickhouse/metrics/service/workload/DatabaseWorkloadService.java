@@ -77,7 +77,7 @@ public class DatabaseWorkloadService {
         }
 
         boolean available = historyOk;
-        String error = available ? null : historyError;
+        String error = available ? null : WorkloadSql.historyError(historyError);
         List<DatabaseUsage> databases = merged.values().stream()
                 .map(database -> database.toUsage(available))
                 .sorted(Comparator.comparingLong(DatabaseUsage::storageBytes).reversed()

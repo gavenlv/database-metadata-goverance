@@ -164,7 +164,8 @@ curl "http://localhost:8080/api/anomalies"
 
 | 方法 | 路径 | 参数 | 返回 |
 | --- | --- | --- | --- |
-| GET | `/api/workload/users` | - | 每个用户的活跃查询/连接数、查询数、失败数、平均与最大耗时、读取/写入行数、峰值内存、最后活跃时间 |
+| GET | `/api/workload/users` | - | 每个用户的活跃查询/连接数、活跃内存、长查询、查询数、失败数、平均与最大耗时、读取/写入行数、峰值内存、最后活跃时间 |
+| GET | `/api/workload/users/{user}` | `hours`、`limit` | 单用户下钻：活跃计数、按数据库拆分、最慢查询 |
 | GET | `/api/workload/databases` | - | 每个库的表数、存储大小/行数、活跃查询、查询数、失败数、耗时合计、读取/写入行数、去重用户数 |
 | GET | `/api/workload/low-performance` | `database`、`hours=24`、`limit=50` | 扫描行数 ≥ `low-perf-min-read-rows` 且返回行数占比 ≤ `low-perf-max-result-ratio` 的查询，按扫描行数降序 |
 

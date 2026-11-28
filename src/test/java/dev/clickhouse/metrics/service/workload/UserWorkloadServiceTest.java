@@ -35,7 +35,7 @@ class UserWorkloadServiceTest {
         answer(invocation -> {
             String sql = invocation.getArgument(1);
             if (sql.contains("system.processes")) {
-                return rows(List.of("alice", "2", "1"));
+                return rows(List.of("alice", "2", "1", "4096", "3.5", "20"));
             }
             if (sql.contains("GROUP BY user")) {
                 return rows(List.of("alice", "3", "1", "3000", "2000", "100", "0", "500",
@@ -54,6 +54,9 @@ class UserWorkloadServiceTest {
         assertThat(alice.user()).isEqualTo("alice");
         assertThat(alice.activeQueries()).isEqualTo(2);
         assertThat(alice.activeConnections()).isEqualTo(1);
+        assertThat(alice.activeMemoryBytes()).isEqualTo(4096L);
+        assertThat(alice.longestQuerySeconds()).isEqualTo(3.5);
+        assertThat(alice.activeReadRows()).isEqualTo(20L);
         assertThat(alice.totalQueries()).isEqualTo(3);
         assertThat(alice.failedQueries()).isEqualTo(1);
         assertThat(alice.totalTimeMs()).isEqualTo(3000);
@@ -69,7 +72,10 @@ class UserWorkloadServiceTest {
         answer(invocation -> {
             String sql = invocation.getArgument(1);
             if (sql.contains("system.processes")) {
-                return rows(List.of("alice", "2", "1"));
+                return rows(List.of("alice", "2", "1", "4096", "3.5", "20"));
+            }
+            if (sql.contains("FROM system.users")) {
+                return rows(List.of("reporter"));
             }
             if (sql.contains("system.query_log")) {
                 throw new IllegalStateException("Table system.query_log doesn't exist");
@@ -81,10 +87,12 @@ class UserWorkloadServiceTest {
 
         assertThat(report.historyAvailable()).isFalse();
         assertThat(report.error()).contains("query_log");
-        assertThat(report.users()).hasSize(1);
+        assertThat(report.users()).hasSize(2);
         assertThat(report.users().getFirst().activeQueries()).isEqualTo(2);
         assertThat(report.users().getFirst().totalQueries()).isZero();
         assertThat(report.users().getFirst().avgDurationMs()).isNull();
+        assertThat(report.users().get(1).user()).isEqualTo("reporter");
+        assertThat(report.users().get(1).totalQueries()).isZero();
     }
 
     private void answer(Answer<List<List<String>>> answer) {
