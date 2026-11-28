@@ -6,12 +6,17 @@
     <title>ClickHouse Metrics · Cluster Observability</title>
     <script>
         (() => {
-            const saved = localStorage.getItem('ch.theme');
-            const theme = saved || (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+            let theme = 'dark';
+            try {
+                const saved = localStorage.getItem('ch.theme');
+                theme = saved || (window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark');
+            } catch (error) {
+                theme = window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+            }
             document.documentElement.dataset.theme = theme;
         })();
     </script>
-    <link rel="stylesheet" href="/styles.css"/>
+    <link rel="stylesheet" href="/styles.css?v=20261128c"/>
     <link rel="icon"
           href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23ffd84d'/><g fill='%23090c11'><rect x='8' y='16' width='3.5' height='8'/><rect x='14' y='11' width='3.5' height='13'/><rect x='20' y='7' width='3.5' height='17'/></g></svg>"/>
 </head>
@@ -59,6 +64,14 @@
                 <option value="0">Off</option>
             </select>
         </label>
+
+        <a class="icon-btn" href="/api-explorer.html" title="Open API explorer" aria-label="Open API explorer">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                 stroke-linecap="round" stroke-linejoin="round">
+                <path d="M8 4H6a2 2 0 0 0-2 2v3a2 2 0 0 1-2 2 2 2 0 0 1 2 2v3a2 2 0 0 0 2 2h2"/>
+                <path d="M16 4h2a2 2 0 0 1 2 2v3a2 2 0 0 0 2 2 2 2 0 0 0-2 2v3a2 2 0 0 1-2 2h-2"/>
+            </svg>
+        </a>
 
         <button id="themeBtn" class="icon-btn" type="button" title="Toggle light / dark theme"
                 aria-label="Toggle light or dark theme">
@@ -418,7 +431,7 @@
     </section>
 
     <footer>
-        <span>API <code>/api/snapshot</code> · sampling every <span id="sampleInfo">1 min</span> · retention 30 min</span>
+        <span>API <code>/api/snapshot</code> · sampling every <span id="sampleInfo">1 min</span> · retention 30 min · <a class="footer-link" href="/api-explorer.html">API explorer</a></span>
         <span id="footerStatus">—</span>
     </footer>
 </main>
@@ -450,6 +463,6 @@
     </aside>
 </div>
 
-<script src="/app.js"></script>
+<script src="/app.js?v=20261128c"></script>
 </body>
 </html>

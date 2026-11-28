@@ -283,6 +283,10 @@ select:focus-visible,
     height: 16px;
 }
 
+a.icon-btn {
+    text-decoration: none;
+}
+
 .icon-sun {
     display: block;
 }
@@ -941,6 +945,15 @@ footer code {
     border-radius: 5px;
     padding: 1px 5px;
     font-size: 10px;
+}
+
+.footer-link {
+    color: var(--accent);
+    text-decoration: none;
+}
+
+.footer-link:hover {
+    text-decoration: underline;
 }
 
 /* ---------------------------------------------------------------- anomalies */

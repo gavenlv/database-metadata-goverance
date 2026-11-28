@@ -23,8 +23,25 @@
         }
     };
 
-    const savedInterval = localStorage.getItem('ch.interval');
-    const savedRange = localStorage.getItem('ch.range');
+    const storage = {
+        get(key) {
+            try {
+                return localStorage.getItem(key);
+            } catch (error) {
+                return null;
+            }
+        },
+        set(key, value) {
+            try {
+                localStorage.setItem(key, value);
+            } catch (error) {
+                // Storage can be blocked (private mode, embedded frame); the UI keeps working.
+            }
+        }
+    };
+
+    const savedInterval = storage.get('ch.interval');
+    const savedRange = storage.get('ch.range');
     const DEFAULT_INTERVAL = 60000;
     const ALLOWED_INTERVALS = [60000, 300000, 600000, 0];
     const storedInterval = savedInterval === null ? DEFAULT_INTERVAL : Number(savedInterval);
@@ -46,6 +63,7 @@
         lowPerfReport: null,
         workloadRequestId: 0,
         lastWorkloadAt: 0,
+        lastLowPerfAt: 0,
         colors: new Map(),
         charts: [
             {id: 'chartThroughput', legend: 'legendThroughput'},
@@ -797,7 +815,7 @@
     function applyTheme(theme) {
         state.theme = theme === 'light' ? 'light' : 'dark';
         document.documentElement.dataset.theme = state.theme;
-        localStorage.setItem('ch.theme', state.theme);
+        storage.set('ch.theme', state.theme);
         state.colors.clear();
         if (state.history) {
             renderCharts(state.history);
@@ -981,6 +999,10 @@
             if (force || now - state.lastWorkloadAt >= 30000) {
                 state.lastWorkloadAt = now;
                 loadWorkload();
+            }
+            // The low-performance scan touches 24 h of query_log, so keep it at a slower cadence.
+            if (force || now - state.lastLowPerfAt >= 300000) {
+                state.lastLowPerfAt = now;
                 loadLowPerf();
             }
         } catch (error) {
@@ -1013,7 +1035,7 @@
 
     function applyInterval() {
         $('intervalSelect').value = String(state.interval);
-        localStorage.setItem('ch.interval', String(state.interval));
+        storage.set('ch.interval', String(state.interval));
         $('sampleInfo').textContent = formatInterval(state.interval);
         schedule();
     }
@@ -1027,7 +1049,7 @@
 
         $('rangeSelect').addEventListener('change', (event) => {
             state.range = Number(event.target.value) || 15;
-            localStorage.setItem('ch.range', String(state.range));
+            storage.set('ch.range', String(state.range));
             refreshAll(true);
         });
 

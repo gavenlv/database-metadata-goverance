@@ -174,6 +174,24 @@ curl "http://localhost:8080/api/anomalies"
 - 未开启 `query_log` 时，用户/数据库接口仍返回活跃与存储数据，历史字段显示 `—`，并通过 `historyAvailable=false` 与 `error` 说明原因。
 - 低效查询默认定义为：扫描 ≥ 100 万行且返回行数 ≤ 扫描行数的 1%，可通过 `workload.*` 调整。
 
+#### 低效查询的降频逻辑
+
+低效查询需要扫描窗口内（默认 24 小时）的 `system.query_log`，再做过滤和排序，代价明显高于用户/数据库汇总，因此加了两层限制：
+
+| 层 | 行为 |
+| --- | --- |
+| 自动刷新档位 | Dashboard 仅提供 1 / 5 / 10 分钟三档（另可关闭），默认 1 分钟 |
+| 低效查询独立节流 | 浏览器端最多每 5 分钟请求一次 `/api/workload/low-performance`；即使自动刷新设为 1 分钟，该面板也只在第 5 分钟刷新 |
+| 手动刷新 | 点击右上角刷新按钮会跳过 5 分钟限制，立即重新扫描 |
+| 用户/数据库汇总 | 仍跟随刷新周期加载，但服务端有 30 秒缓存（`workload.cache-ttl`），不会每个请求都打到 ClickHouse |
+
+补充说明：
+
+- 首次打开页面会立即加载一次低效查询，不等待 5 分钟。
+- 关闭自动刷新（Off）后不会周期性查询，只有手动刷新会触发。
+- 该节流按浏览器页面实例计时；多个访问者/标签页会各自计算。如需全局限制，可在网关层限流，或为 `low-performance` 增加服务端缓存。
+- 低效查询结果不做服务端缓存，每次请求都是实时扫描，以保证结果准确。
+
 ## ClickHouse 侧准备
 
 1. **只读账号**：为监控创建一个只读用户（例如 `dashboard`），使用 `readonly` profile，仅授予 `SELECT` 权限；应用只查询 `system.*` 表。
@@ -385,6 +403,20 @@ helm template clickhouse-metrics ./helm/clickhouse-metrics -f ./helm/clickhouse-
 - ClickHouse 侧账号应为只读，仅允许访问 `system` 库的查询/表元数据。
 - 生产环境务必开启 `system.query_log`，否则 4 条 SQL 审计规则不可用。
 - Dashboard 本身未内置登录鉴权；对外暴露时请通过 Ingress/IAP、VPN 或内网访问控制。
+
+## 贡献与测试
+
+开发者指南（系统架构、部署图、实现细节、完整 API 定义、扩展步骤与代码规范）：[CONTRIBUTING.md](CONTRIBUTING.md)
+
+```bash
+mvn test                     # 37 个 UT + AT，内置假 ClickHouse，无需外部依赖
+mvn -DskipTests package      # 构建可运行 jar
+```
+
+测试分为两层：
+
+- **UT**：解析器、凭据热加载、`MetricsService` / `AnomalyService` / `WorkloadService`
+- **AT**：启动完整 Spring Boot，通过 HTTP 验证全部 API；另有一套 `query_log` 缺失的降级场景
 
 ## 延伸阅读
 

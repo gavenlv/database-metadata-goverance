@@ -10,6 +10,12 @@ spring:
     name: clickhouse-metrics-dashboard
   lifecycle:
     timeout-per-shutdown-phase: 5s
+  web:
+    resources:
+      cache:
+        cachecontrol:
+          # Always revalidate dashboard assets so a rebuilt jar is picked up without a hard refresh.
+          no-store: true
 
 clickhouse:
   # HTTP interface of the observed nodes (one entry per node).
