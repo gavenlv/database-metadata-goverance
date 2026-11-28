@@ -1,0 +1,30 @@
+{{- if .Values.secretManager.enabled }}
+Credentials
+  Secret Manager secret : {{ .Values.secretManager.secretName }} (project {{ .Values.gcp.projectId }})
+  Kubernetes Secret     : {{ include "clickhouse-metrics.credentialsSecretName" . }}
+  ESO refresh interval  : {{ .Values.secretManager.refreshInterval }}
+  App reload interval   : {{ .Values.clickhouse.credentialsRefresh }}
+{{- end }}
+
+Access the dashboard:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "clickhouse-metrics.fullname" . }} 8080:{{ .Values.service.port }}
+  open http://localhost:8080
+
+Required one-time setup outside this chart:
+  1. Store the credentials as a JSON payload:
+       gcloud secrets create {{ .Values.secretManager.secretName }} --project {{ .Values.gcp.projectId }} --data-file=credentials.json
+  2. Allow the GSA to read the secret:
+       gcloud secrets add-iam-policy-binding {{ .Values.secretManager.secretName }} \
+         --project {{ .Values.gcp.projectId }} \
+         --member="serviceAccount:{{ .Values.serviceAccount.annotations | dig "iam.gke.io/gcp-service-account" "" }}" \
+         --role="roles/secretmanager.secretAccessor"
+  3. Bind Workload Identity KSA -> GSA (see values-<env>.yaml for names).
+
+Rotating a password:
+  Add a new Secret Manager version; ESO syncs within {{ .Values.secretManager.refreshInterval }} and the
+  mounted file is re-read within {{ .Values.clickhouse.credentialsRefresh }}. No pod restart is needed.
+{{- if .Values.ingress.enabled }}
+{{- range .Values.ingress.hosts }}
+  http://{{ .host }}
+{{- end }}
+{{- end }}

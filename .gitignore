@@ -1,6 +1,14 @@
 # Compiled class file
 *.class
 
+# Maven build output
+target/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
 # Log file
 *.log
 

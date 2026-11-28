@@ -1,0 +1,54 @@
+# Staging environment.
+environment: staging
+
+replicaCount: 2
+
+image:
+  repository: europe-docker.pkg.dev/my-project-stg/clickhouse-metrics/clickhouse-metrics-dashboard
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+serviceAccount:
+  annotations:
+    iam.gke.io/gcp-service-account: clickhouse-metrics@my-project-stg.iam.gserviceaccount.com
+
+gcp:
+  projectId: my-project-stg
+  region: europe-west1
+  clusterName: gke-clickhouse-stg
+
+clickhouse:
+  credentialsRefresh: 10s
+  nodes:
+    - name: clickhouse1
+      url: http://clickhouse1.clickhouse.svc.cluster.local:8123
+      user: default
+    - name: clickhouse2
+      url: http://clickhouse2.clickhouse.svc.cluster.local:8123
+      user: default
+    - name: clickhouse3
+      url: http://clickhouse3.clickhouse.svc.cluster.local:8123
+      user: default
+
+secretManager:
+  enabled: true
+  secretName: clickhouse-credentials-staging
+  refreshInterval: 30s
+  createSecretStore: true
+
+ingress:
+  enabled: true
+  className: gce
+  hosts:
+    - host: clickhouse-metrics.staging.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+
+resources:
+  requests:
+    cpu: 200m
+    memory: 384Mi
+  limits:
+    cpu: "1"
+    memory: 768Mi

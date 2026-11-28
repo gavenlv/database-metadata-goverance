@@ -1,0 +1,844 @@
+(() => {
+    'use strict';
+
+    const SVG_NS = 'http://www.w3.org/2000/svg';
+    const PALETTE = ['#ffd84d', '#4cc9f0', '#9b8cff', '#ff7ab6', '#3ddc97', '#ffab4c'];
+    const TCP_COLOR = '#4cc9f0';
+    const HTTP_COLOR = '#9b8cff';
+    const ANOMALY_COLORS = {
+        slow_sql: '#ffab4c',
+        error_sql: '#ff6b7a',
+        mutation: '#9b8cff',
+        non_replicated_table: '#4cc9f0',
+        final_sql: '#ffd84d'
+    };
+
+    const savedInterval = localStorage.getItem('ch.interval');
+    const savedRange = localStorage.getItem('ch.range');
+
+    const state = {
+        interval: savedInterval === null ? 3000 : Number(savedInterval),
+        range: savedRange === null ? 15 : Number(savedRange),
+        timer: null,
+        snapshot: null,
+        history: null,
+        anomalySummary: null,
+        anomalyOpenRule: null,
+        anomalyDatabase: '',
+        anomalyRequestId: 0,
+        colors: new Map(),
+        charts: [
+            {id: 'chartThroughput', legend: 'legendThroughput'},
+            {id: 'chartLatency', legend: 'legendLatency'},
+            {id: 'chartMemory', legend: 'legendMemory'},
+            {id: 'chartConnections', legend: 'legendConnections'}
+        ]
+    };
+
+    const $ = (id) => document.getElementById(id);
+
+    /* ------------------------------------------------------------ helpers */
+
+    function esc(value) {
+        return String(value == null ? '' : value).replace(/[&<>"']/g, (c) => ({
+            '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+        }[c]));
+    }
+
+    function isNum(value) {
+        return value !== null && value !== undefined && Number.isFinite(Number(value));
+    }
+
+    function fmtInt(value) {
+        if (!isNum(value)) return '—';
+        const n = Number(value);
+        if (Math.abs(n) >= 1e9) return (n / 1e9).toFixed(2) + 'B';
+        if (Math.abs(n) >= 1e6) return (n / 1e6).toFixed(2) + 'M';
+        if (Math.abs(n) >= 1e4) return (n / 1e3).toFixed(1) + 'K';
+        return n.toLocaleString('en-US');
+    }
+
+    function fmtRate(value) {
+        if (!isNum(value)) return '—';
+        const n = Number(value);
+        if (n === 0) return '0';
+        if (Math.abs(n) < 10) return n.toFixed(2);
+        if (Math.abs(n) < 100) return n.toFixed(1);
+        return n.toFixed(0);
+    }
+
+    function fmtNum(value, digits) {
+        if (!isNum(value)) return '—';
+        const n = Number(value);
+        return n.toFixed(digits == null ? 1 : digits).replace(/\.0+$/, '');
+    }
+
+    function bytesParts(value) {
+        if (!isNum(value)) return {value: '—', unit: ''};
+        const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+        let n = Math.abs(Number(value));
+        let i = 0;
+        while (n >= 1024 && i < units.length - 1) {
+            n /= 1024;
+            i++;
+        }
+        return {value: n.toFixed(i === 0 ? 0 : n < 10 ? 2 : 1), unit: units[i]};
+    }
+
+    function fmtBytes(value) {
+        if (!isNum(value)) return '—';
+        const parts = bytesParts(value);
+        return parts.unit ? parts.value + ' ' + parts.unit : parts.value;
+    }
+
+    function fmtDuration(seconds) {
+        if (!isNum(seconds)) return '—';
+        const s = Math.max(0, Math.floor(Number(seconds)));
+        const d = Math.floor(s / 86400);
+        const h = Math.floor((s % 86400) / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        if (d > 0) return d + 'd ' + h + 'h';
+        if (h > 0) return h + 'h ' + m + 'm';
+        return m + 'm ' + (s % 60) + 's';
+    }
+
+    function fmtElapsed(seconds) {
+        if (!isNum(seconds)) return '—';
+        const s = Number(seconds);
+        if (s < 1) return (s * 1000).toFixed(0) + ' ms';
+        if (s < 60) return s.toFixed(2) + ' s';
+        return Math.floor(s / 60) + 'm ' + Math.floor(s % 60) + 's';
+    }
+
+    function fmtClock(ts) {
+        if (!ts) return '—';
+        return new Date(ts).toLocaleTimeString([], {hour12: false});
+    }
+
+    function colorFor(node, index) {
+        if (!state.colors.has(node)) {
+            state.colors.set(node, PALETTE[index % PALETTE.length]);
+        }
+        return state.colors.get(node);
+    }
+
+    async function getJSON(url) {
+        const response = await fetch(url, {cache: 'no-store', headers: {'Accept': 'application/json'}});
+        if (!response.ok) {
+            throw new Error('Request failed: ' + response.status + ' ' + response.statusText);
+        }
+        return response.json();
+    }
+
+    /* ------------------------------------------------------------ charts */
+
+    function svgEl(tag, attrs) {
+        const el = document.createElementNS(SVG_NS, tag);
+        if (attrs) {
+            for (const [key, value] of Object.entries(attrs)) {
+                el.setAttribute(key, value);
+            }
+        }
+        return el;
+    }
+
+    function niceMax(value) {
+        if (!Number.isFinite(value) || value <= 0) return 1;
+        const exponent = Math.floor(Math.log10(value));
+        const base = Math.pow(10, exponent);
+        const n = value / base;
+        const step = n <= 1 ? 1 : n <= 2 ? 2 : n <= 2.5 ? 2.5 : n <= 5 ? 5 : 10;
+        return step * base;
+    }
+
+    function showChartEmpty(container, text) {
+        container.querySelectorAll('svg').forEach((el) => el.remove());
+        container.querySelectorAll('.chart-tooltip').forEach((el) => el.remove());
+        let empty = container.querySelector('.chart-empty');
+        if (!empty) {
+            empty = document.createElement('div');
+            empty.className = 'chart-empty';
+            container.appendChild(empty);
+        }
+        empty.textContent = text;
+    }
+
+    function renderChart(container, cfg) {
+        const labels = cfg.labels || [];
+        const series = cfg.series || [];
+        const hasValues = series.some((s) => (s.values || []).some(isNum));
+
+        if (!labels.length || !hasValues) {
+            showChartEmpty(container, labels.length ? 'No data in the selected range' : 'Waiting for samples…');
+            return;
+        }
+
+        container.querySelectorAll('.chart-empty').forEach((el) => el.remove());
+        container.querySelectorAll('svg').forEach((el) => el.remove());
+        container.querySelectorAll('.chart-tooltip').forEach((el) => el.remove());
+
+        const rect = container.getBoundingClientRect();
+        const width = Math.max(rect.width - 12, 220);
+        const height = Math.max(rect.height - 8, 150);
+        const pad = {l: 54, r: 16, t: 14, b: 24};
+        const plotW = width - pad.l - pad.r;
+        const plotH = height - pad.t - pad.b;
+        const count = labels.length;
+
+        let peak = 0;
+        series.forEach((s) => s.values.forEach((v) => {
+            if (isNum(v)) peak = Math.max(peak, Number(v));
+        }));
+        const max = Math.max(niceMax(peak * 1.04), Math.pow(10, -6));
+
+        const x = (index) => pad.l + (count === 1 ? plotW / 2 : (index / (count - 1)) * plotW);
+        const y = (value) => pad.t + plotH - (Math.max(0, Number(value)) / max) * plotH;
+
+        const svg = svgEl('svg', {viewBox: `0 0 ${width} ${height}`, role: 'img'});
+
+        for (let i = 0; i <= 4; i++) {
+            const value = (max / 4) * i;
+            const ty = y(value);
+            svg.appendChild(svgEl('line', {
+                x1: pad.l, x2: width - pad.r, y1: ty, y2: ty,
+                stroke: '#1a2432', 'stroke-width': 1, 'stroke-dasharray': i === 0 ? '0' : '3 5'
+            }));
+            const text = svgEl('text', {
+                x: pad.l - 9, y: ty + 3.2, 'text-anchor': 'end',
+                fill: '#5f7089', 'font-size': '9.5', 'font-family': 'inherit'
+            });
+            text.textContent = cfg.format(value);
+            svg.appendChild(text);
+        }
+
+        const tickIndexes = count === 1 ? [0] : [0, Math.floor((count - 1) / 2), count - 1];
+        tickIndexes.forEach((index, position) => {
+            if (index == null || (position === 2 && index === tickIndexes[1])) return;
+            const text = svgEl('text', {
+                x: x(index), y: height - 6,
+                'text-anchor': position === 0 ? 'start' : position === 2 ? 'end' : 'middle',
+                fill: '#5f7089', 'font-size': '9.5', 'font-family': 'inherit'
+            });
+            text.textContent = labels[index];
+            svg.appendChild(text);
+        });
+
+        series.forEach((s, seriesIndex) => {
+            let path = '';
+            let started = false;
+            s.values.forEach((value, index) => {
+                if (!isNum(value)) {
+                    started = false;
+                    return;
+                }
+                const px = x(index);
+                const py = y(value);
+                path += (started ? ' L' : ' M') + px.toFixed(2) + ' ' + py.toFixed(2);
+                started = true;
+            });
+            if (path) {
+                const line = svgEl('path', {
+                    d: path,
+                    fill: 'none',
+                    stroke: s.color || PALETTE[seriesIndex % PALETTE.length],
+                    'stroke-width': 1.9,
+                    'stroke-linejoin': 'round',
+                    'stroke-linecap': 'round',
+                    'vector-effect': 'non-scaling-stroke'
+                });
+                svg.appendChild(line);
+            }
+
+            for (let index = s.values.length - 1; index >= 0; index--) {
+                if (isNum(s.values[index])) {
+                    svg.appendChild(svgEl('circle', {
+                        cx: x(index), cy: y(s.values[index]), r: 2.8,
+                        fill: s.color || PALETTE[seriesIndex % PALETTE.length]
+                    }));
+                    break;
+                }
+            }
+        });
+
+        const crosshair = svgEl('line', {
+            x1: 0, x2: 0, y1: pad.t, y2: pad.t + plotH,
+            stroke: '#3a4c63', 'stroke-width': 1, opacity: 0
+        });
+        svg.appendChild(crosshair);
+
+        const overlay = svgEl('rect', {
+            x: pad.l, y: pad.t, width: plotW, height: plotH,
+            fill: 'transparent', style: 'cursor:crosshair'
+        });
+        svg.appendChild(overlay);
+
+        const tooltip = document.createElement('div');
+        tooltip.className = 'chart-tooltip';
+
+        const move = (event) => {
+            const box = svg.getBoundingClientRect();
+            const scale = width / box.width;
+            const localX = (event.clientX - box.left) * scale;
+            const ratio = count === 1 ? 0 : (localX - pad.l) / plotW;
+            const index = Math.min(count - 1, Math.max(0, Math.round(ratio * (count - 1))));
+
+            crosshair.setAttribute('x1', x(index));
+            crosshair.setAttribute('x2', x(index));
+            crosshair.setAttribute('opacity', 1);
+
+            let html = '<div class="tt-time">' + esc(labels[index]) + '</div>';
+            series.forEach((s) => {
+                const value = s.values[index];
+                html += '<div class="tt-row"><span class="tt-dot" style="background:' +
+                    esc(s.color) + '"></span><span>' + esc(s.name) + '</span><b>' +
+                    esc(cfg.format(value)) + '</b></div>';
+            });
+            tooltip.innerHTML = html;
+            tooltip.style.opacity = '1';
+
+            const px = 6 + x(index) * (box.width / width);
+            const clamped = Math.min(Math.max(px, 72), box.width - 72);
+            tooltip.style.left = clamped + 'px';
+            tooltip.style.top = '4px';
+        };
+
+        const leave = () => {
+            crosshair.setAttribute('opacity', 0);
+            tooltip.style.opacity = '0';
+        };
+
+        overlay.addEventListener('mousemove', move);
+        overlay.addEventListener('mouseleave', leave);
+
+        container.appendChild(svg);
+        container.appendChild(tooltip);
+    }
+
+    function renderLegend(el, series) {
+        el.innerHTML = series.map((s) =>
+            '<span class="legend-item"><span class="legend-dot" style="background:' +
+            esc(s.color) + '"></span>' + esc(s.name) + '</span>'
+        ).join('');
+    }
+
+    function renderCharts(history) {
+        const labels = (history.timestamps || []).map(fmtClock);
+        const nodes = history.nodes || [];
+
+        nodes.forEach((node, index) => colorFor(node.name, index));
+
+        const throughput = nodes.map((node, index) => ({
+            name: node.name,
+            color: colorFor(node.name, index),
+            values: node.queryRate || []
+        }));
+        const latency = nodes.map((node, index) => ({
+            name: node.name,
+            color: colorFor(node.name, index),
+            values: node.latencyMs || []
+        }));
+        const memory = nodes.map((node, index) => ({
+            name: node.name,
+            color: colorFor(node.name, index),
+            values: node.memoryBytes || []
+        }));
+        const connections = [
+            {name: 'TCP', color: TCP_COLOR, values: history.totalTcpConnections || []},
+            {name: 'HTTP', color: HTTP_COLOR, values: history.totalHttpConnections || []}
+        ];
+
+        renderLegend($('legendThroughput'), throughput);
+        renderLegend($('legendLatency'), latency);
+        renderLegend($('legendMemory'), memory);
+        renderLegend($('legendConnections'), connections);
+
+        renderChart($('chartThroughput'), {labels, series: throughput, format: fmtRate});
+        renderChart($('chartLatency'), {labels, series: latency, format: (v) => fmtNum(v, v < 10 ? 2 : 0)});
+        renderChart($('chartMemory'), {labels, series: memory, format: fmtBytes});
+        renderChart($('chartConnections'), {labels, series: connections, format: (v) => fmtInt(v)});
+    }
+
+    /* ------------------------------------------------------------ snapshot */
+
+    function renderSnapshot(snapshot) {
+        const nodes = snapshot.nodes || [];
+        const totals = snapshot.totals || {};
+        const online = nodes.filter((node) => node.online).length;
+        const total = nodes.length;
+
+        const pill = $('clusterPill');
+        pill.classList.remove('pill--ok', 'pill--warn', 'pill--bad', 'pill--unknown');
+        if (online === total && total > 0) {
+            pill.classList.add('pill--ok');
+        } else if (online > 0) {
+            pill.classList.add('pill--warn');
+        } else {
+            pill.classList.add('pill--bad');
+        }
+        $('clusterText').textContent = online + '/' + total + ' nodes online';
+        $('updatedAt').textContent = fmtClock(snapshot.timestamp);
+        $('nodesBadge').textContent = online + '/' + total + ' online';
+
+        $('kpiQps').textContent = fmtRate(totals.queryRate);
+        $('kpiQpsSub').textContent = 'Failed ' + fmtRate(totals.failedQueryRate) +
+            ' q/s · ' + fmtInt(totals.totalQueries) + ' total';
+
+        $('kpiRunning').textContent = isNum(totals.runningQueries) ? fmtInt(totals.runningQueries) : '—';
+        $('kpiRunningSub').textContent = online + ' of ' + total + ' nodes reporting';
+
+        $('kpiLatency').textContent = isNum(totals.avgQueryLatencyMs)
+            ? fmtNum(totals.avgQueryLatencyMs, totals.avgQueryLatencyMs < 10 ? 2 : 0)
+            : '—';
+        $('kpiLatencySub').textContent = 'weighted across online nodes';
+
+        const memory = bytesParts(totals.memoryTrackingBytes);
+        $('kpiMemory').textContent = memory.value;
+        $('kpiMemoryUnit').textContent = memory.unit;
+        $('kpiMemorySub').textContent = 'Resident ' + fmtBytes(totals.memoryResidentBytes);
+
+        $('kpiConnections').textContent = isNum(totals.connections) ? fmtInt(totals.connections) : '—';
+        $('kpiConnectionsSub').textContent = 'TCP ' + fmtInt(totals.tcpConnections) +
+            ' · HTTP ' + fmtInt(totals.httpConnections);
+
+        $('kpiDisk').textContent = isNum(totals.diskUsedPercent) ? fmtNum(totals.diskUsedPercent, 1) : '—';
+        $('kpiDiskSub').textContent = fmtBytes(totals.diskUsedBytes) + ' of ' + fmtBytes(totals.diskTotalBytes);
+
+        $('footerStatus').textContent = online === 0
+            ? 'All nodes unreachable'
+            : online + '/' + total + ' nodes healthy · ' +
+              fmtInt(totals.totalQueries) + ' queries served';
+
+        renderNodes(nodes);
+        renderDiskList(nodes);
+        renderQueries(snapshot.queries || [], nodes);
+    }
+
+    function renderNodes(nodes) {
+        const body = $('nodesBody');
+        if (!nodes.length) {
+            body.innerHTML = '<tr><td colspan="10" class="empty">No nodes configured.</td></tr>';
+            return;
+        }
+
+        body.innerHTML = nodes.map((node, index) => {
+            const color = colorFor(node.name, index);
+            const online = node.online;
+            const percent = isNum(node.diskUsedPercent) ? Math.min(100, Math.max(0, node.diskUsedPercent)) : 0;
+            const barClass = percent > 88 ? 'bar--crit' : percent > 72 ? 'bar--warn' : '';
+            const status = online
+                ? '<span class="status"><span class="dot"></span>Online</span>'
+                : '<span class="status status--offline" title="' + esc(node.error) + '">' +
+                  '<span class="dot"></span>Offline</span>';
+            const failed = isNum(node.failedQueryRate) && node.failedQueryRate > 0;
+
+            return '<tr>' +
+                '<td><div class="node-name"><span class="legend-dot" style="display:inline-block;' +
+                'margin-right:7px;background:' + esc(color) + '"></span>' + esc(node.name) + '</div>' +
+                '<div class="node-host">' + esc(node.host || '—') + '</div></td>' +
+                '<td>' + status + '</td>' +
+                '<td class="mono">' + esc(node.version || '—') + '</td>' +
+                '<td>' + fmtDuration(node.uptimeSeconds) + '</td>' +
+                '<td class="num">' + fmtRate(node.queryRate) + '</td>' +
+                '<td class="num">' + (isNum(node.runningQueries) ? fmtInt(node.runningQueries) : '—') + '</td>' +
+                '<td class="num">' + fmtBytes(node.memoryTrackingBytes) + '</td>' +
+                '<td class="num" title="TCP ' + fmtInt(node.tcpConnections) + ' · HTTP ' +
+                fmtInt(node.httpConnections) + '">' + (isNum(node.connections) ? fmtInt(node.connections) : '—') +
+                '</td>' +
+                '<td><div class="disk-cell"><div class="bar ' + barClass + '"><span style="width:' +
+                percent.toFixed(1) + '%"></span></div><span class="disk-pct">' +
+                (isNum(node.diskUsedPercent) ? fmtNum(node.diskUsedPercent, 1) + '%' : '—') +
+                '</span></div></td>' +
+                '<td class="num' + (failed ? ' neg' : '') + '">' + fmtRate(node.failedQueryRate) + '</td>' +
+                '</tr>';
+        }).join('');
+    }
+
+    function renderDiskList(nodes) {
+        const list = $('diskList');
+        if (!nodes.length) {
+            list.innerHTML = '<div class="empty">No nodes configured.</div>';
+            return;
+        }
+        list.innerHTML = nodes.map((node) => {
+            const percent = isNum(node.diskUsedPercent) ? Math.min(100, Math.max(0, node.diskUsedPercent)) : 0;
+            const barClass = percent > 88 ? 'bar--crit' : percent > 72 ? 'bar--warn' : '';
+            const free = isNum(node.diskFreeBytes) ? fmtBytes(node.diskFreeBytes) : '—';
+            const total = isNum(node.diskTotalBytes) ? fmtBytes(node.diskTotalBytes) : '—';
+            return '<div class="disk-item">' +
+                '<div class="disk-item-head"><span class="name">' + esc(node.name) + '</span>' +
+                '<span class="value">' + fmtBytes(node.diskUsedBytes) + ' / ' + total + '</span></div>' +
+                '<div class="bar ' + barClass + '"><span style="width:' + percent.toFixed(1) + '%"></span></div>' +
+                '<div class="disk-item-foot"><span>' +
+                (isNum(node.diskUsedPercent) ? fmtNum(node.diskUsedPercent, 1) + '% used' : 'offline') +
+                '</span><span>' + free + ' free</span></div>' +
+                '</div>';
+        }).join('');
+    }
+
+    function renderQueries(queries, nodes) {
+        const body = $('queriesBody');
+        $('queryCount').textContent = queries.length + (queries.length === 1 ? ' query' : ' queries');
+        if (!queries.length) {
+            body.innerHTML = '<tr><td colspan="6" class="empty">No active queries.</td></tr>';
+            return;
+        }
+        const order = new Map((nodes || []).map((node) => [node.name, node]));
+        body.innerHTML = queries.map((query) => {
+            const node = order.get(query.node);
+            const index = node ? (nodes || []).indexOf(node) : 0;
+            const color = colorFor(query.node, index);
+            return '<tr>' +
+                '<td><span class="legend-dot" style="display:inline-block;margin-right:7px;background:' +
+                esc(color) + '"></span>' + esc(query.node) + '</td>' +
+                '<td>' + esc(query.user || '—') + '</td>' +
+                '<td class="num">' + fmtElapsed(query.elapsedSeconds) + '</td>' +
+                '<td class="num">' + fmtBytes(query.memoryBytes) + '</td>' +
+                '<td class="num">' + fmtInt(query.readRows) + '</td>' +
+                '<td><div class="query-text" title="' + esc(query.query) + '">' + esc(query.query) + '</div></td>' +
+                '</tr>';
+        }).join('');
+    }
+
+    function renderTables(tables) {
+        const list = $('tablesList');
+        if (!tables.length) {
+            list.innerHTML = '<div class="empty">No user tables found.</div>';
+            return;
+        }
+        const max = Math.max.apply(null, tables.map((table) => Number(table.bytes) || 0)) || 1;
+        list.innerHTML = tables.map((table) => {
+            const width = Math.max(2, (Number(table.bytes) / max) * 100);
+            return '<div class="table-item">' +
+                '<div class="table-item-top"><span class="table-name" title="' + esc(table.database) + '.' +
+                esc(table.table) + '"><span class="db">' + esc(table.database) + '.</span>' +
+                esc(table.table) + '</span><span class="table-size">' + fmtBytes(table.bytes) + '</span></div>' +
+                '<div class="table-bar"><span style="width:' + width.toFixed(1) + '%"></span></div>' +
+                '<div class="table-meta">' + fmtInt(table.rows) + ' rows · ' + fmtInt(table.parts) + ' parts</div>' +
+                '</div>';
+        }).join('');
+    }
+
+    /* ------------------------------------------------------------ anomalies */
+
+    function ruleInfo(ruleKey) {
+        return (state.anomalySummary && state.anomalySummary.rules || [])
+            .find((rule) => rule.key === ruleKey);
+    }
+
+    async function loadAnomalies() {
+        try {
+            const summary = await getJSON('/api/anomalies');
+            state.anomalySummary = summary;
+            renderAnomalyCards(summary);
+        } catch (error) {
+            console.error(error);
+            $('anomalyCards').innerHTML = '<div class="empty">Anomalies unavailable — check the API.</div>';
+        }
+    }
+
+    function renderAnomalyCards(summary) {
+        const rules = summary.rules || [];
+        const container = $('anomalyCards');
+        if (!rules.length) {
+            container.innerHTML = '<div class="empty">No anomaly rules configured.</div>';
+            return;
+        }
+
+        container.innerHTML = rules.map((rule) => {
+            const stateClass = rule.error ? 'na' : rule.breached ? 'alert' : 'ok';
+            const label = stateClass === 'alert' ? 'Alert' : stateClass === 'na' ? 'N/A' : 'OK';
+            const value = rule.error && rule.count === 0 ? '—' : fmtInt(rule.count);
+            const chips = (rule.byDatabase || []).slice(0, 3).map((entry) =>
+                '<span class="db-chip" title="' + esc(entry.database) + '">' + esc(entry.database) +
+                ' <b>' + fmtInt(entry.count) + '</b></span>'
+            ).join('');
+
+            return '<button type="button" class="anomaly-card anomaly-card--' + stateClass +
+                '" data-rule="' + esc(rule.key) + '">' +
+                '<div class="anomaly-head"><span class="anomaly-title">' + esc(rule.title) +
+                '</span><span class="anomaly-state state--' + stateClass + '">' + label + '</span></div>' +
+                '<div class="anomaly-value">' + value + '<span>' + esc(rule.unit) + '</span></div>' +
+                '<div class="anomaly-desc">' + esc(rule.description) + '</div>' +
+                '<div class="anomaly-dbs">' + (chips ||
+                    '<span class="muted">' + (rule.error ? 'query log unavailable' : 'no hits') + '</span>') +
+                '</div>' +
+                '<span class="anomaly-link">View details →</span>' +
+                '</button>';
+        }).join('');
+    }
+
+    function openAnomaly(ruleKey) {
+        const info = ruleInfo(ruleKey);
+        if (!info) {
+            return;
+        }
+        state.anomalyOpenRule = ruleKey;
+        state.anomalyDatabase = '';
+        $('anomalyModalTitle').textContent = info.title;
+        $('anomalyModalSub').textContent = info.description;
+        $('anomalyModal').hidden = false;
+        document.body.classList.add('modal-open');
+
+        const select = $('anomalyDbSelect');
+        select.innerHTML = '<option value="">All databases</option>' +
+            (info.byDatabase || []).map((entry) =>
+                '<option value="' + esc(entry.database) + '">' + esc(entry.database) +
+                ' (' + fmtInt(entry.count) + ')</option>'
+            ).join('');
+        select.value = '';
+
+        loadAnomalyDetail();
+    }
+
+    function closeAnomaly() {
+        state.anomalyOpenRule = null;
+        state.anomalyDatabase = '';
+        state.anomalyRequestId += 1;
+        $('anomalyModal').hidden = true;
+        document.body.classList.remove('modal-open');
+    }
+
+    async function loadAnomalyDetail() {
+        const ruleKey = state.anomalyOpenRule;
+        const info = ruleInfo(ruleKey);
+        if (!ruleKey || !info) {
+            return;
+        }
+        const requestId = ++state.anomalyRequestId;
+        const detailParams = new URLSearchParams({hours: '24', limit: '200'});
+        const seriesParams = new URLSearchParams({hours: '24', bucketMinutes: '60'});
+        if (state.anomalyDatabase) {
+            detailParams.set('database', state.anomalyDatabase);
+            seriesParams.set('database', state.anomalyDatabase);
+        }
+
+        $('anomalyModalCount').textContent = '…';
+        $('anomalyTable').innerHTML = '<div class="empty">Loading…</div>';
+        $('anomalyChart').innerHTML = '';
+
+        try {
+            const [detail, timeseries] = await Promise.all([
+                getJSON('/api/anomalies/' + encodeURIComponent(ruleKey) + '?' + detailParams),
+                getJSON('/api/anomalies/timeseries?' + seriesParams)
+            ]);
+            if (requestId !== state.anomalyRequestId) {
+                return;
+            }
+            state.anomalyDetail = detail;
+            $('anomalyModalSub').textContent = info.description +
+                (detail.database ? ' · ' + detail.database : '');
+            $('anomalyModalCount').textContent = detail.error
+                ? 'Unavailable'
+                : fmtInt(detail.total) + ' ' + (info.unit || 'items');
+            renderAnomalyChart(timeseries, ruleKey, info.title);
+            renderAnomalyTable(detail);
+        } catch (error) {
+            if (requestId !== state.anomalyRequestId) {
+                return;
+            }
+            console.error(error);
+            $('anomalyModalCount').textContent = 'Error';
+            $('anomalyTable').innerHTML = '<div class="empty">Failed to load anomaly details.</div>';
+        }
+    }
+
+    function renderAnomalyChart(timeseries, ruleKey, title) {
+        const container = $('anomalyChart');
+        container.innerHTML = '';
+        if (timeseries.error) {
+            container.innerHTML = '<div class="empty">Time series unavailable — query_log is not enabled.</div>';
+            return;
+        }
+        const series = (timeseries.series || []).find((entry) => entry.rule === ruleKey);
+        if (!series) {
+            container.innerHTML = '<div class="empty">No history available for this rule.</div>';
+            return;
+        }
+        const labels = (timeseries.buckets || []).map(fmtClock);
+        const values = (series.counts || []).map(Number);
+        renderChart(container, {
+            labels,
+            series: [{
+                name: title,
+                color: ANOMALY_COLORS[ruleKey] || '#ffd84d',
+                values
+            }],
+            format: (value) => fmtInt(value)
+        });
+    }
+
+    function renderAnomalyTable(detail) {
+        const box = $('anomalyTable');
+        const items = detail.items || [];
+        if (detail.error) {
+            box.innerHTML = '<div class="empty">' + esc(detail.error) + '</div>';
+            return;
+        }
+        if (!items.length) {
+            box.innerHTML = '<div class="empty">No matching items in this window.</div>';
+            return;
+        }
+
+        const queryCell = (query) => '<td><div class="query-text" title="' + esc(query) + '">' +
+            esc(query) + '</div></td>';
+        let head;
+        let row;
+
+        if (detail.rule === 'non_replicated_table') {
+            head = ['Node', 'Database', 'Table', 'Engine', 'Rows', 'Size'];
+            row = (item) => '<tr><td>' + esc(item.node) + '</td><td>' + esc(item.database) +
+                '</td><td class="mono">' + esc(item.table) + '</td><td>' + esc(item.engine) +
+                '</td><td class="num">' + fmtInt(item.tableRows) + '</td><td class="num">' +
+                fmtBytes(item.tableBytes) + '</td></tr>';
+        } else if (detail.rule === 'error_sql') {
+            head = ['Time', 'Node', 'Database', 'User', 'Exception', 'Query'];
+            row = (item) => '<tr><td>' + esc(item.eventTime) + '</td><td>' + esc(item.node) +
+                '</td><td>' + esc(item.database) + '</td><td>' + esc(item.user || '—') +
+                '</td><td><div class="query-text" title="' + esc(item.exception) + '">' +
+                esc(item.exception) + '</div></td>' + queryCell(item.query) + '</tr>';
+        } else if (detail.rule === 'mutation') {
+            head = ['Time', 'Node', 'Database', 'User', 'Duration', 'Query'];
+            row = (item) => '<tr><td>' + esc(item.eventTime) + '</td><td>' + esc(item.node) +
+                '</td><td>' + esc(item.database) + '</td><td>' + esc(item.user || '—') +
+                '</td><td class="num">' + fmtElapsed(item.durationSeconds) + '</td>' +
+                queryCell(item.query) + '</tr>';
+        } else {
+            head = ['Time', 'Node', 'Database', 'User', 'Duration', 'Memory', 'Query'];
+            row = (item) => '<tr><td>' + esc(item.eventTime) + '</td><td>' + esc(item.node) +
+                '</td><td>' + esc(item.database) + '</td><td>' + esc(item.user || '—') +
+                '</td><td class="num">' + fmtElapsed(item.durationSeconds) + '</td><td class="num">' +
+                fmtBytes(item.memoryBytes) + '</td>' + queryCell(item.query) + '</tr>';
+        }
+
+        box.innerHTML = '<table><thead><tr>' +
+            head.map((column) => '<th>' + column + '</th>').join('') +
+            '</tr></thead><tbody>' + items.map(row).join('') + '</tbody></table>';
+    }
+
+    /* ------------------------------------------------------------ polling */
+
+    function showError(error) {
+        const banner = $('errorBanner');
+        banner.hidden = false;
+        banner.textContent = 'Cannot reach the metrics API (' + (error && error.message ? error.message : 'unknown error') +
+            '). Retrying automatically…';
+        $('clusterText').textContent = 'API unreachable';
+        const pill = $('clusterPill');
+        pill.classList.remove('pill--ok', 'pill--warn', 'pill--unknown');
+        pill.classList.add('pill--bad');
+        $('footerStatus').textContent = 'Disconnected from metrics API';
+    }
+
+    function hideError() {
+        $('errorBanner').hidden = true;
+    }
+
+    async function refreshAll() {
+        try {
+            const [snapshot, history] = await Promise.all([
+                getJSON('/api/snapshot'),
+                getJSON('/api/history?minutes=' + state.range + '&maxPoints=180')
+            ]);
+            state.snapshot = snapshot;
+            state.history = history;
+            hideError();
+            renderSnapshot(snapshot);
+            renderCharts(history);
+            loadTables();
+            loadAnomalies();
+        } catch (error) {
+            console.error(error);
+            showError(error);
+        }
+    }
+
+    async function loadTables() {
+        try {
+            renderTables(await getJSON('/api/tables?limit=8'));
+        } catch (error) {
+            console.error(error);
+        }
+    }
+
+    function schedule() {
+        if (state.timer) {
+            clearInterval(state.timer);
+            state.timer = null;
+        }
+        if (state.interval > 0) {
+            state.timer = setInterval(() => {
+                if (!document.hidden) {
+                    refreshAll();
+                }
+            }, state.interval);
+        }
+    }
+
+    function applyInterval() {
+        $('intervalSelect').value = String(state.interval);
+        localStorage.setItem('ch.interval', String(state.interval));
+        $('sampleInfo').textContent = state.interval > 0
+            ? (state.interval >= 1000 ? (state.interval / 1000) + ' s' : state.interval + ' ms')
+            : 'paused';
+        schedule();
+    }
+
+    function bindControls() {
+        $('intervalSelect').addEventListener('change', (event) => {
+            state.interval = Number(event.target.value) || 0;
+            applyInterval();
+            refreshAll();
+        });
+
+        $('rangeSelect').addEventListener('change', (event) => {
+            state.range = Number(event.target.value) || 15;
+            localStorage.setItem('ch.range', String(state.range));
+            refreshAll();
+        });
+
+        $('refreshBtn').addEventListener('click', () => {
+            const button = $('refreshBtn');
+            button.classList.add('spinning');
+            setTimeout(() => button.classList.remove('spinning'), 400);
+            refreshAll();
+        });
+
+        $('anomalyCards').addEventListener('click', (event) => {
+            const card = event.target.closest('[data-rule]');
+            if (card) {
+                openAnomaly(card.dataset.rule);
+            }
+        });
+
+        $('anomalyClose').addEventListener('click', closeAnomaly);
+        document.querySelector('[data-anomaly-close]').addEventListener('click', closeAnomaly);
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && state.anomalyOpenRule) {
+                closeAnomaly();
+            }
+        });
+        $('anomalyDbSelect').addEventListener('change', (event) => {
+            state.anomalyDatabase = event.target.value;
+            loadAnomalyDetail();
+        });
+
+        let resizeTimer = null;
+        window.addEventListener('resize', () => {
+            clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(() => {
+                if (state.history) {
+                    renderCharts(state.history);
+                }
+            }, 150);
+        });
+    }
+
+    function init() {
+        $('rangeSelect').value = String(state.range);
+        applyInterval();
+        bindControls();
+        refreshAll();
+    }
+
+    init();
+})();

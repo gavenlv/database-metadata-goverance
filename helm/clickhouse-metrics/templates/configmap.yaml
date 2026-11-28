@@ -1,0 +1,40 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "clickhouse-metrics.fullname" . }}-config
+  labels:
+    {{- include "clickhouse-metrics.labels" . | nindent 4 }}
+data:
+  application.yml: |
+    server:
+      port: 8080
+      compression:
+        enabled: true
+    spring:
+      application:
+        name: clickhouse-metrics-dashboard
+    clickhouse:
+      timeout: {{ .Values.clickhouse.timeout }}
+      sample-interval-ms: {{ .Values.clickhouse.sampleIntervalMs }}
+      retention-minutes: {{ .Values.clickhouse.retentionMinutes }}
+      {{- if .Values.secretManager.enabled }}
+      credentials-file: {{ printf "%s/%s" .Values.secretManager.mountPath .Values.secretManager.fileName }}
+      credentials-refresh: {{ .Values.clickhouse.credentialsRefresh }}
+      {{- end }}
+      nodes:
+      {{- range .Values.clickhouse.nodes }}
+        - name: {{ required "clickhouse.nodes[].name is required" .name | quote }}
+          url: {{ required "clickhouse.nodes[].url is required" .url | quote }}
+          user: {{ .user | default "default" | quote }}
+      {{- end }}
+    anomaly:
+      window-hours: {{ .Values.anomaly.windowHours }}
+      slow-sql-ms: {{ .Values.anomaly.slowSqlMs }}
+      slow-sql-threshold: {{ .Values.anomaly.slowSqlThreshold }}
+      error-sql-threshold: {{ .Values.anomaly.errorSqlThreshold }}
+      mutation-threshold: {{ .Values.anomaly.mutationThreshold }}
+      non-replicated-threshold: {{ .Values.anomaly.nonReplicatedThreshold }}
+      final-sql-threshold: {{ .Values.anomaly.finalSqlThreshold }}
+    logging:
+      level:
+        dev.clickhouse.metrics: INFO

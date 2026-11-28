@@ -1,0 +1,57 @@
+# Production environment.
+environment: prod
+
+replicaCount: 2
+
+image:
+  repository: europe-docker.pkg.dev/my-project-prod/clickhouse-metrics/clickhouse-metrics-dashboard
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+serviceAccount:
+  annotations:
+    iam.gke.io/gcp-service-account: clickhouse-metrics@my-project-prod.iam.gserviceaccount.com
+
+gcp:
+  projectId: my-project-prod
+  region: europe-west1
+  clusterName: gke-clickhouse-prod
+
+clickhouse:
+  credentialsRefresh: 10s
+  nodes:
+    - name: clickhouse1
+      url: http://clickhouse1.clickhouse.svc.cluster.local:8123
+      user: default
+    - name: clickhouse2
+      url: http://clickhouse2.clickhouse.svc.cluster.local:8123
+      user: default
+    - name: clickhouse3
+      url: http://clickhouse3.clickhouse.svc.cluster.local:8123
+      user: default
+    - name: clickhouse4
+      url: http://clickhouse4.clickhouse.svc.cluster.local:8123
+      user: default
+
+secretManager:
+  enabled: true
+  secretName: clickhouse-credentials-prod
+  refreshInterval: 30s
+  createSecretStore: true
+
+ingress:
+  enabled: true
+  className: gce
+  hosts:
+    - host: clickhouse-metrics.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+
+resources:
+  requests:
+    cpu: 300m
+    memory: 512Mi
+  limits:
+    cpu: "1"
+    memory: 1Gi

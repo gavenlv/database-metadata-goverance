@@ -1,0 +1,12 @@
+apiVersion: v2
+name: clickhouse-metrics
+description: ClickHouse cluster metrics API and dashboard with Google Secret Manager credentials
+type: application
+version: 0.1.0
+appVersion: "1.0.0"
+kubeVersion: ">=1.25.0-0"
+keywords:
+  - clickhouse
+  - monitoring
+  - metrics
+  - dashboard

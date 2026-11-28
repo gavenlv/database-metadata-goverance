@@ -1,0 +1,52 @@
+# Development environment.
+# Replace the CHANGE_ME style values with your own GCP project, cluster, image and hosts.
+environment: dev
+
+replicaCount: 1
+
+image:
+  repository: europe-docker.pkg.dev/my-project-dev/clickhouse-metrics/clickhouse-metrics-dashboard
+  tag: "1.0.0"
+  pullPolicy: IfNotPresent
+
+serviceAccount:
+  annotations:
+    iam.gke.io/gcp-service-account: clickhouse-metrics@my-project-dev.iam.gserviceaccount.com
+
+gcp:
+  projectId: my-project-dev
+  region: europe-west1
+  clusterName: gke-clickhouse-dev
+
+clickhouse:
+  credentialsRefresh: 15s
+  nodes:
+    - name: clickhouse1
+      url: http://clickhouse1.clickhouse.svc.cluster.local:8123
+      user: default
+    - name: clickhouse2
+      url: http://clickhouse2.clickhouse.svc.cluster.local:8123
+      user: default
+
+secretManager:
+  enabled: true
+  secretName: clickhouse-credentials-dev
+  refreshInterval: 1m
+  createSecretStore: true
+
+ingress:
+  enabled: true
+  className: gce
+  hosts:
+    - host: clickhouse-metrics.dev.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi

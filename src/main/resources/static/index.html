@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8"/>
+    <meta name="viewport" content="width=device-width, initial-scale=1"/>
+    <title>ClickHouse Metrics · Cluster Observability</title>
+    <link rel="stylesheet" href="/styles.css"/>
+    <link rel="icon"
+          href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23ffd84d'/><g fill='%23090c11'><rect x='8' y='16' width='3.5' height='8'/><rect x='14' y='11' width='3.5' height='13'/><rect x='20' y='7' width='3.5' height='17'/></g></svg>"/>
+</head>
+<body>
+<div class="ambient" aria-hidden="true"></div>
+
+<header class="topbar">
+    <div class="brand">
+        <div class="logo" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="currentColor">
+                <rect x="3" y="11" width="4" height="9" rx="1"/>
+                <rect x="10" y="6" width="4" height="14" rx="1"/>
+                <rect x="17" y="2" width="4" height="18" rx="1"/>
+            </svg>
+        </div>
+        <div class="brand-text">
+            <h1>ClickHouse Metrics</h1>
+            <p>Cluster observability</p>
+        </div>
+    </div>
+
+    <div class="topbar-right">
+        <div id="clusterPill" class="pill pill--unknown">
+            <span class="dot"></span>
+            <span id="clusterText">Connecting…</span>
+        </div>
+        <div class="divider" aria-hidden="true"></div>
+        <span class="updated">Updated <span id="updatedAt">—</span></span>
+
+        <label class="control">
+            <span class="control-label">Range</span>
+            <select id="rangeSelect" aria-label="History range">
+                <option value="5">5 min</option>
+                <option value="15" selected>15 min</option>
+                <option value="30">30 min</option>
+            </select>
+        </label>
+
+        <label class="control">
+            <span class="control-label">Refresh</span>
+            <select id="intervalSelect" aria-label="Auto refresh interval">
+                <option value="3000" selected>3 s</option>
+                <option value="5000">5 s</option>
+                <option value="10000">10 s</option>
+                <option value="30000">30 s</option>
+                <option value="0">Off</option>
+            </select>
+        </label>
+
+        <button id="refreshBtn" class="icon-btn" type="button" title="Refresh now" aria-label="Refresh now">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"
+                 stroke-linejoin="round">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+                <path d="M21 3v6h-6"/>
+            </svg>
+        </button>
+    </div>
+</header>
+
+<div id="errorBanner" class="error-banner" hidden></div>
+
+<main>
+    <div class="section-title">Overview</div>
+
+    <section class="kpi-grid">
+        <article class="kpi">
+            <div class="kpi-head">
+                <span class="kpi-label">Query rate</span>
+                <svg class="kpi-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+                     stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M13 2 4.5 13.5H11l-1 8.5 8.5-11.5H12l1-8.5Z"/>
+                </svg>
+            </div>
+            <div class="kpi-value"><span id="kpiQps">—</span><span class="kpi-unit">q/s</span></div>
+            <div class="kpi-sub" id="kpiQpsSub">waiting for samples</div>
+        </article>
+
+        <article class="kpi">
+            <div class="kpi-head">
+                <span class="kpi-label">Running queries</span>
+                <svg class="kpi-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+                     stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M3 12h4l2.5-6 4 12 2.5-6h5"/>
+                </svg>
+            </div>
+            <div class="kpi-value"><span id="kpiRunning">—</span><span class="kpi-unit">active</span></div>
+            <div class="kpi-sub" id="kpiRunningSub">—</div>
+        </article>
+
+        <article class="kpi">
+            <div class="kpi-head">
+                <span class="kpi-label">Avg latency</span>
+                <svg class="kpi-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+                     stroke-linecap="round" stroke-linejoin="round">
+                    <circle cx="12" cy="13" r="8"/>
+                    <path d="M12 9v4l2.5 2"/>
+                    <path d="M9 2h6"/>
+                </svg>
+            </div>
+            <div class="kpi-value"><span id="kpiLatency">—</span><span class="kpi-unit">ms</span></div>
+            <div class="kpi-sub" id="kpiLatencySub">per completed query</div>
+        </article>
+
+        <article class="kpi">
+            <div class="kpi-head">
+                <span class="kpi-label">Memory tracking</span>
+                <svg class="kpi-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+                     stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="6" y="6" width="12" height="12" rx="2"/>
+                    <path d="M9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4"/>
+                </svg>
+            </div>
+            <div class="kpi-value"><span id="kpiMemory">—</span><span class="kpi-unit" id="kpiMemoryUnit"></span></div>
+            <div class="kpi-sub" id="kpiMemorySub">—</div>
+        </article>
+
+        <article class="kpi">
+            <div class="kpi-head">
+                <span class="kpi-label">Connections</span>
+                <svg class="kpi-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+                     stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M9 15 15 9"/>
+                    <path d="M7 17a4 4 0 0 1 0-5.6l2.8-2.8a4 4 0 0 1 5.6 0"/>
+                    <path d="M17 7a4 4 0 0 1 0 5.6l-2.8 2.8a4 4 0 0 1-5.6 0"/>
+                </svg>
+            </div>
+            <div class="kpi-value"><span id="kpiConnections">—</span><span class="kpi-unit">sessions</span></div>
+            <div class="kpi-sub" id="kpiConnectionsSub">—</div>
+        </article>
+
+        <article class="kpi">
+            <div class="kpi-head">
+                <span class="kpi-label">Disk usage</span>
+                <svg class="kpi-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+                     stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="2.5" y="5" width="19" height="14" rx="2.5"/>
+                    <path d="M6.5 15.5h4"/>
+                    <circle cx="17" cy="15.5" r="1"/>
+                </svg>
+            </div>
+            <div class="kpi-value"><span id="kpiDisk">—</span><span class="kpi-unit">%</span></div>
+            <div class="kpi-sub" id="kpiDiskSub">—</div>
+        </article>
+    </section>
+
+    <div class="section-title">Trends</div>
+
+    <section class="panel-grid">
+        <article class="panel">
+            <header class="panel-head">
+                <div>
+                    <h2>Query throughput</h2>
+                    <p>Queries started per second, per node</p>
+                </div>
+                <div class="legend" id="legendThroughput"></div>
+            </header>
+            <div class="chart" id="chartThroughput"></div>
+        </article>
+
+        <article class="panel">
+            <header class="panel-head">
+                <div>
+                    <h2>Query latency</h2>
+                    <p>Average server-side time per query, per node</p>
+                </div>
+                <div class="legend" id="legendLatency"></div>
+            </header>
+            <div class="chart" id="chartLatency"></div>
+        </article>
+
+        <article class="panel">
+            <header class="panel-head">
+                <div>
+                    <h2>Memory tracking</h2>
+                    <p>Memory held by tracked allocations, per node</p>
+                </div>
+                <div class="legend" id="legendMemory"></div>
+            </header>
+            <div class="chart" id="chartMemory"></div>
+        </article>
+
+        <article class="panel">
+            <header class="panel-head">
+                <div>
+                    <h2>Connections</h2>
+                    <p>Cluster-wide TCP and HTTP sessions</p>
+                </div>
+                <div class="legend" id="legendConnections"></div>
+            </header>
+            <div class="chart" id="chartConnections"></div>
+        </article>
+    </section>
+
+    <div class="section-title">Anomalies</div>
+
+    <section class="anomaly-grid" id="anomalyCards">
+        <div class="empty">Loading anomalies…</div>
+    </section>
+
+    <div class="section-title">Cluster</div>
+
+    <section class="split-grid">
+        <article class="panel">
+            <header class="panel-head">
+                <div>
+                    <h2>Nodes</h2>
+                    <p>Health and live metrics of every configured node</p>
+                </div>
+                <span class="panel-badge" id="nodesBadge">—</span>
+            </header>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                    <tr>
+                        <th>Node</th>
+                        <th>Status</th>
+                        <th>Version</th>
+                        <th>Uptime</th>
+                        <th class="num">QPS</th>
+                        <th class="num">Running</th>
+                        <th class="num">Memory</th>
+                        <th class="num">Conn.</th>
+                        <th>Disk</th>
+                        <th class="num">Failed/s</th>
+                    </tr>
+                    </thead>
+                    <tbody id="nodesBody">
+                    <tr>
+                        <td colspan="10" class="empty">Waiting for the first sample…</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </article>
+
+        <article class="panel">
+            <header class="panel-head">
+                <div>
+                    <h2>Disk usage</h2>
+                    <p>Used space per node</p>
+                </div>
+            </header>
+            <div class="disk-list" id="diskList">
+                <div class="empty">Waiting for the first sample…</div>
+            </div>
+        </article>
+    </section>
+
+    <div class="section-title">Activity</div>
+
+    <section class="split-grid split-grid--wide">
+        <article class="panel">
+            <header class="panel-head">
+                <div>
+                    <h2>Active queries</h2>
+                    <p>Currently executing queries across the cluster</p>
+                </div>
+                <span class="panel-badge" id="queryCount">0</span>
+            </header>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                    <tr>
+                        <th>Node</th>
+                        <th>User</th>
+                        <th class="num">Elapsed</th>
+                        <th class="num">Memory</th>
+                        <th class="num">Rows read</th>
+                        <th>Query</th>
+                    </tr>
+                    </thead>
+                    <tbody id="queriesBody">
+                    <tr>
+                        <td colspan="6" class="empty">No active queries.</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </article>
+
+        <article class="panel">
+            <header class="panel-head">
+                <div>
+                    <h2>Largest tables</h2>
+                    <p>Active parts by on-disk size</p>
+                </div>
+            </header>
+            <div class="table-list" id="tablesList">
+                <div class="empty">No user tables found.</div>
+            </div>
+        </article>
+    </section>
+
+    <footer>
+        <span>API <code>/api/snapshot</code> · sampling every <span id="sampleInfo">3 s</span> · retention 30 min</span>
+        <span id="footerStatus">—</span>
+    </footer>
+</main>
+
+<div id="anomalyModal" class="modal" hidden>
+    <div class="modal-backdrop" data-anomaly-close></div>
+    <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="anomalyModalTitle">
+        <header class="drawer-head">
+            <div>
+                <h2 id="anomalyModalTitle">Anomaly detail</h2>
+                <p id="anomalyModalSub"></p>
+            </div>
+            <button id="anomalyClose" class="icon-btn" type="button" aria-label="Close details">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                     stroke-linecap="round">
+                    <path d="M6 6l12 12M18 6 6 18"/>
+                </svg>
+            </button>
+        </header>
+        <div class="drawer-toolbar">
+            <label class="control">
+                <span class="control-label">Database</span>
+                <select id="anomalyDbSelect" aria-label="Filter by database"></select>
+            </label>
+            <span class="panel-badge" id="anomalyModalCount">—</span>
+        </div>
+        <div class="chart drawer-chart" id="anomalyChart"></div>
+        <div class="drawer-table" id="anomalyTable"></div>
+    </aside>
+</div>
+
+<script src="/app.js"></script>
+</body>
+</html>
