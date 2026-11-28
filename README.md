@@ -364,3 +364,10 @@ helm template clickhouse-metrics ./helm/clickhouse-metrics -f ./helm/clickhouse-
 - ClickHouse 侧账号应为只读，仅允许访问 `system` 库的查询/表元数据。
 - 生产环境务必开启 `system.query_log`，否则 4 条 SQL 审计规则不可用。
 - Dashboard 本身未内置登录鉴权；对外暴露时请通过 Ingress/IAP、VPN 或内网访问控制。
+
+## 延伸阅读
+
+面向初学者的深入解析（含架构图、密码轮换时序图、Helm 逐文件说明与排障）：
+
+- [Secret Manager 凭据加载与 Helm Chart 完全解析](docs/secret-manager-and-helm-guide.md)
+
