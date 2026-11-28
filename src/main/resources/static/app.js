@@ -2,22 +2,36 @@
     'use strict';
 
     const SVG_NS = 'http://www.w3.org/2000/svg';
-    const PALETTE = ['#ffd84d', '#4cc9f0', '#9b8cff', '#ff7ab6', '#3ddc97', '#ffab4c'];
-    const TCP_COLOR = '#4cc9f0';
-    const HTTP_COLOR = '#9b8cff';
+    const PALETTE_DARK = ['#ffd84d', '#4cc9f0', '#9b8cff', '#ff7ab6', '#3ddc97', '#ffab4c'];
+    const PALETTE_LIGHT = ['#b7791f', '#0b7285', '#6741d9', '#d6336c', '#2b8a3e', '#e8590c'];
+    const TCP_COLORS = {dark: '#4cc9f0', light: '#0b7285'};
+    const HTTP_COLORS = {dark: '#9b8cff', light: '#6741d9'};
     const ANOMALY_COLORS = {
-        slow_sql: '#ffab4c',
-        error_sql: '#ff6b7a',
-        mutation: '#9b8cff',
-        non_replicated_table: '#4cc9f0',
-        final_sql: '#ffd84d'
+        dark: {
+            slow_sql: '#ffab4c',
+            error_sql: '#ff6b7a',
+            mutation: '#9b8cff',
+            non_replicated_table: '#4cc9f0',
+            final_sql: '#ffd84d'
+        },
+        light: {
+            slow_sql: '#e8590c',
+            error_sql: '#c92a2a',
+            mutation: '#6741d9',
+            non_replicated_table: '#0b7285',
+            final_sql: '#b7791f'
+        }
     };
 
     const savedInterval = localStorage.getItem('ch.interval');
     const savedRange = localStorage.getItem('ch.range');
+    const DEFAULT_INTERVAL = 60000;
+    const ALLOWED_INTERVALS = [60000, 300000, 600000, 0];
+    const storedInterval = savedInterval === null ? DEFAULT_INTERVAL : Number(savedInterval);
 
     const state = {
-        interval: savedInterval === null ? 3000 : Number(savedInterval),
+        theme: document.documentElement.dataset.theme === 'light' ? 'light' : 'dark',
+        interval: ALLOWED_INTERVALS.includes(storedInterval) ? storedInterval : DEFAULT_INTERVAL,
         range: savedRange === null ? 15 : Number(savedRange),
         timer: null,
         snapshot: null,
@@ -26,6 +40,12 @@
         anomalyOpenRule: null,
         anomalyDatabase: '',
         anomalyRequestId: 0,
+        anomalyTimeseries: null,
+        usersReport: null,
+        databasesReport: null,
+        lowPerfReport: null,
+        workloadRequestId: 0,
+        lastWorkloadAt: 0,
         colors: new Map(),
         charts: [
             {id: 'chartThroughput', legend: 'legendThroughput'},
@@ -115,9 +135,58 @@
         return new Date(ts).toLocaleTimeString([], {hour12: false});
     }
 
+    function fmtMillis(value) {
+        if (!isNum(value)) return '—';
+        const ms = Number(value);
+        if (ms < 1000) return fmtNum(ms, ms < 10 ? 2 : 0) + ' ms';
+        return fmtElapsed(ms / 1000);
+    }
+
+    function fmtRatio(value) {
+        if (!isNum(value)) return '—';
+        const percent = Number(value) * 100;
+        if (percent === 0) return '0%';
+        if (percent < 0.01) return '<0.01%';
+        return (percent < 1 ? percent.toFixed(2) : percent.toFixed(1)) + '%';
+    }
+
+    function shortTime(value) {
+        if (!value) return '—';
+        const text = String(value);
+        return text.length > 19 ? text.slice(0, 19) : text;
+    }
+
+    function formatInterval(ms) {
+        if (!ms) return 'paused';
+        const minutes = Math.round(ms / 60000);
+        if (minutes >= 60 && minutes % 60 === 0) return (minutes / 60) + ' h';
+        return minutes + ' min';
+    }
+
+    function isLight() {
+        return state.theme === 'light';
+    }
+
+    function palette() {
+        return isLight() ? PALETTE_LIGHT : PALETTE_DARK;
+    }
+
+    function tcpColor() {
+        return isLight() ? TCP_COLORS.light : TCP_COLORS.dark;
+    }
+
+    function httpColor() {
+        return isLight() ? HTTP_COLORS.light : HTTP_COLORS.dark;
+    }
+
+    function anomalyColor(ruleKey) {
+        const colors = isLight() ? ANOMALY_COLORS.light : ANOMALY_COLORS.dark;
+        return colors[ruleKey] || palette()[0];
+    }
+
     function colorFor(node, index) {
         if (!state.colors.has(node)) {
-            state.colors.set(node, PALETTE[index % PALETTE.length]);
+            state.colors.set(node, palette()[index % palette().length]);
         }
         return state.colors.get(node);
     }
@@ -199,14 +268,17 @@
         for (let i = 0; i <= 4; i++) {
             const value = (max / 4) * i;
             const ty = y(value);
-            svg.appendChild(svgEl('line', {
+            const grid = svgEl('line', {
                 x1: pad.l, x2: width - pad.r, y1: ty, y2: ty,
-                stroke: '#1a2432', 'stroke-width': 1, 'stroke-dasharray': i === 0 ? '0' : '3 5'
-            }));
+                'stroke-width': 1, 'stroke-dasharray': i === 0 ? '0' : '3 5'
+            });
+            grid.style.stroke = 'var(--chart-grid)';
+            svg.appendChild(grid);
             const text = svgEl('text', {
                 x: pad.l - 9, y: ty + 3.2, 'text-anchor': 'end',
-                fill: '#5f7089', 'font-size': '9.5', 'font-family': 'inherit'
+                'font-size': '9.5', 'font-family': 'inherit'
             });
+            text.style.fill = 'var(--chart-text)';
             text.textContent = cfg.format(value);
             svg.appendChild(text);
         }
@@ -217,8 +289,9 @@
             const text = svgEl('text', {
                 x: x(index), y: height - 6,
                 'text-anchor': position === 0 ? 'start' : position === 2 ? 'end' : 'middle',
-                fill: '#5f7089', 'font-size': '9.5', 'font-family': 'inherit'
+                'font-size': '9.5', 'font-family': 'inherit'
             });
+            text.style.fill = 'var(--chart-text)';
             text.textContent = labels[index];
             svg.appendChild(text);
         });
@@ -240,7 +313,7 @@
                 const line = svgEl('path', {
                     d: path,
                     fill: 'none',
-                    stroke: s.color || PALETTE[seriesIndex % PALETTE.length],
+                    stroke: s.color || palette()[seriesIndex % palette().length],
                     'stroke-width': 1.9,
                     'stroke-linejoin': 'round',
                     'stroke-linecap': 'round',
@@ -253,7 +326,7 @@
                 if (isNum(s.values[index])) {
                     svg.appendChild(svgEl('circle', {
                         cx: x(index), cy: y(s.values[index]), r: 2.8,
-                        fill: s.color || PALETTE[seriesIndex % PALETTE.length]
+                        fill: s.color || palette()[seriesIndex % palette().length]
                     }));
                     break;
                 }
@@ -262,8 +335,9 @@
 
         const crosshair = svgEl('line', {
             x1: 0, x2: 0, y1: pad.t, y2: pad.t + plotH,
-            stroke: '#3a4c63', 'stroke-width': 1, opacity: 0
+            'stroke-width': 1, opacity: 0
         });
+        crosshair.style.stroke = 'var(--chart-crosshair)';
         svg.appendChild(crosshair);
 
         const overlay = svgEl('rect', {
@@ -343,8 +417,8 @@
             values: node.memoryBytes || []
         }));
         const connections = [
-            {name: 'TCP', color: TCP_COLOR, values: history.totalTcpConnections || []},
-            {name: 'HTTP', color: HTTP_COLOR, values: history.totalHttpConnections || []}
+            {name: 'TCP', color: tcpColor(), values: history.totalTcpConnections || []},
+            {name: 'HTTP', color: httpColor(), values: history.totalHttpConnections || []}
         ];
 
         renderLegend($('legendThroughput'), throughput);
@@ -574,6 +648,7 @@
         }
         state.anomalyOpenRule = ruleKey;
         state.anomalyDatabase = '';
+        state.anomalyTimeseries = null;
         $('anomalyModalTitle').textContent = info.title;
         $('anomalyModalSub').textContent = info.description;
         $('anomalyModal').hidden = false;
@@ -593,6 +668,7 @@
     function closeAnomaly() {
         state.anomalyOpenRule = null;
         state.anomalyDatabase = '';
+        state.anomalyTimeseries = null;
         state.anomalyRequestId += 1;
         $('anomalyModal').hidden = true;
         document.body.classList.remove('modal-open');
@@ -625,6 +701,7 @@
                 return;
             }
             state.anomalyDetail = detail;
+            state.anomalyTimeseries = timeseries;
             $('anomalyModalSub').textContent = info.description +
                 (detail.database ? ' · ' + detail.database : '');
             $('anomalyModalCount').textContent = detail.error
@@ -660,7 +737,7 @@
             labels,
             series: [{
                 name: title,
-                color: ANOMALY_COLORS[ruleKey] || '#ffd84d',
+                color: anomalyColor(ruleKey),
                 values
             }],
             format: (value) => fmtInt(value)
@@ -715,6 +792,159 @@
             '</tr></thead><tbody>' + items.map(row).join('') + '</tbody></table>';
     }
 
+    /* ------------------------------------------------------------ theme */
+
+    function applyTheme(theme) {
+        state.theme = theme === 'light' ? 'light' : 'dark';
+        document.documentElement.dataset.theme = state.theme;
+        localStorage.setItem('ch.theme', state.theme);
+        state.colors.clear();
+        if (state.history) {
+            renderCharts(state.history);
+        }
+        if (state.anomalyOpenRule && state.anomalyTimeseries) {
+            const info = ruleInfo(state.anomalyOpenRule);
+            renderAnomalyChart(state.anomalyTimeseries, state.anomalyOpenRule,
+                info ? info.title : state.anomalyOpenRule);
+        }
+    }
+
+    function toggleTheme() {
+        applyTheme(isLight() ? 'dark' : 'light');
+    }
+
+    /* ------------------------------------------------------------ workload */
+
+    function renderUsers(report) {
+        const body = $('usersBody');
+        const rows = report.users || [];
+        const available = report.historyAvailable;
+        $('usersBadge').textContent = available
+            ? rows.length + (rows.length === 1 ? ' user' : ' users')
+            : rows.length + ' users · query_log n/a';
+
+        if (!rows.length) {
+            body.innerHTML = '<tr><td colspan="10" class="empty">' +
+                esc(report.error || 'No user activity in this window.') + '</td></tr>';
+            return;
+        }
+
+        body.innerHTML = rows.map((user) => {
+            const failed = available && user.failedQueries > 0;
+            return '<tr>' +
+                '<td class="mono">' + esc(user.user) + '</td>' +
+                '<td class="num">' + fmtInt(user.activeQueries) + '</td>' +
+                '<td class="num">' + fmtInt(user.activeConnections) + '</td>' +
+                '<td class="num">' + (available ? fmtInt(user.totalQueries) : '—') + '</td>' +
+                '<td class="num' + (failed ? ' neg' : '') + '">' +
+                (available ? fmtInt(user.failedQueries) : '—') + '</td>' +
+                '<td class="num">' + (available ? fmtMillis(user.avgDurationMs) : '—') + '</td>' +
+                '<td class="num">' + (available ? fmtMillis(user.totalTimeMs) : '—') + '</td>' +
+                '<td class="num">' + (available ? fmtInt(user.readRows) : '—') + '</td>' +
+                '<td class="num">' + (available ? fmtBytes(user.peakMemoryBytes) : '—') + '</td>' +
+                '<td class="mono">' + (available ? esc(shortTime(user.lastSeen)) : '—') + '</td>' +
+                '</tr>';
+        }).join('');
+    }
+
+    function renderDatabases(report) {
+        const body = $('databasesBody');
+        const rows = report.databases || [];
+        const available = report.historyAvailable;
+        $('databasesBadge').textContent = rows.length +
+            (rows.length === 1 ? ' database' : ' databases') + (available ? '' : ' · query_log n/a');
+
+        if (!rows.length) {
+            body.innerHTML = '<tr><td colspan="9" class="empty">' +
+                esc(report.error || 'No databases found.') + '</td></tr>';
+            return;
+        }
+
+        body.innerHTML = rows.map((database) => {
+            const failed = available && database.failedQueries > 0;
+            return '<tr>' +
+                '<td class="mono">' + esc(database.database) + '</td>' +
+                '<td class="num">' + fmtInt(database.tables) + '</td>' +
+                '<td class="num">' + fmtBytes(database.storageBytes) + '</td>' +
+                '<td class="num">' + fmtInt(database.activeQueries) + '</td>' +
+                '<td class="num">' + (available ? fmtInt(database.totalQueries) : '—') + '</td>' +
+                '<td class="num' + (failed ? ' neg' : '') + '">' +
+                (available ? fmtInt(database.failedQueries) : '—') + '</td>' +
+                '<td class="num">' + (available ? fmtMillis(database.totalTimeMs) : '—') + '</td>' +
+                '<td class="num">' + (available ? fmtInt(database.readRows) : '—') + '</td>' +
+                '<td class="num">' + (available ? fmtInt(database.users) : '—') + '</td>' +
+                '</tr>';
+        }).join('');
+    }
+
+    function renderLowPerf(report) {
+        const body = $('lowPerfBody');
+        const items = report.items || [];
+
+        if (report.error) {
+            $('lowPerfBadge').textContent = 'query_log unavailable';
+            body.innerHTML = '<tr><td colspan="8" class="empty">' + esc(report.error) + '</td></tr>';
+            return;
+        }
+
+        $('lowPerfBadge').textContent = items.length + (items.length === 1 ? ' query' : ' queries');
+        if (!items.length) {
+            body.innerHTML = '<tr><td colspan="8" class="empty">' +
+                'No low performance queries in this window.</td></tr>';
+            return;
+        }
+
+        body.innerHTML = items.map((item) => '<tr>' +
+            '<td class="mono">' + esc(shortTime(item.eventTime)) + '</td>' +
+            '<td class="mono">' + esc(item.database) + '</td>' +
+            '<td>' + esc(item.user) + '</td>' +
+            '<td class="num">' + fmtInt(item.readRows) + '</td>' +
+            '<td class="num">' + fmtInt(item.resultRows) + '</td>' +
+            '<td class="num">' + fmtRatio(item.resultRatio) + '</td>' +
+            '<td class="num">' + fmtElapsed(item.durationSeconds) + '</td>' +
+            '<td><div class="query-text" title="' + esc(item.query) + '">' +
+            esc(item.query) + '</div></td>' +
+            '</tr>').join('');
+    }
+
+    async function loadWorkload() {
+        const requestId = ++state.workloadRequestId;
+        try {
+            const [users, databases] = await Promise.all([
+                getJSON('/api/workload/users'),
+                getJSON('/api/workload/databases')
+            ]);
+            if (requestId !== state.workloadRequestId) {
+                return;
+            }
+            state.usersReport = users;
+            state.databasesReport = databases;
+            renderUsers(users);
+            renderDatabases(databases);
+        } catch (error) {
+            console.error(error);
+            $('usersBadge').textContent = 'error';
+            $('databasesBadge').textContent = 'error';
+            $('usersBody').innerHTML =
+                '<tr><td colspan="10" class="empty">Workload API unavailable.</td></tr>';
+            $('databasesBody').innerHTML =
+                '<tr><td colspan="9" class="empty">Workload API unavailable.</td></tr>';
+        }
+    }
+
+    async function loadLowPerf() {
+        try {
+            const report = await getJSON('/api/workload/low-performance?hours=24&limit=20');
+            state.lowPerfReport = report;
+            renderLowPerf(report);
+        } catch (error) {
+            console.error(error);
+            $('lowPerfBadge').textContent = 'error';
+            $('lowPerfBody').innerHTML =
+                '<tr><td colspan="8" class="empty">Low performance scan unavailable.</td></tr>';
+        }
+    }
+
     /* ------------------------------------------------------------ polling */
 
     function showError(error) {
@@ -733,7 +963,7 @@
         $('errorBanner').hidden = true;
     }
 
-    async function refreshAll() {
+    async function refreshAll(force) {
         try {
             const [snapshot, history] = await Promise.all([
                 getJSON('/api/snapshot'),
@@ -746,6 +976,13 @@
             renderCharts(history);
             loadTables();
             loadAnomalies();
+
+            const now = Date.now();
+            if (force || now - state.lastWorkloadAt >= 30000) {
+                state.lastWorkloadAt = now;
+                loadWorkload();
+                loadLowPerf();
+            }
         } catch (error) {
             console.error(error);
             showError(error);
@@ -777,9 +1014,7 @@
     function applyInterval() {
         $('intervalSelect').value = String(state.interval);
         localStorage.setItem('ch.interval', String(state.interval));
-        $('sampleInfo').textContent = state.interval > 0
-            ? (state.interval >= 1000 ? (state.interval / 1000) + ' s' : state.interval + ' ms')
-            : 'paused';
+        $('sampleInfo').textContent = formatInterval(state.interval);
         schedule();
     }
 
@@ -787,20 +1022,22 @@
         $('intervalSelect').addEventListener('change', (event) => {
             state.interval = Number(event.target.value) || 0;
             applyInterval();
-            refreshAll();
+            refreshAll(true);
         });
 
         $('rangeSelect').addEventListener('change', (event) => {
             state.range = Number(event.target.value) || 15;
             localStorage.setItem('ch.range', String(state.range));
-            refreshAll();
+            refreshAll(true);
         });
+
+        $('themeBtn').addEventListener('click', toggleTheme);
 
         $('refreshBtn').addEventListener('click', () => {
             const button = $('refreshBtn');
             button.classList.add('spinning');
             setTimeout(() => button.classList.remove('spinning'), 400);
-            refreshAll();
+            refreshAll(true);
         });
 
         $('anomalyCards').addEventListener('click', (event) => {
@@ -837,7 +1074,7 @@
         $('rangeSelect').value = String(state.range);
         applyInterval();
         bindControls();
-        refreshAll();
+        refreshAll(true);
     }
 
     init();

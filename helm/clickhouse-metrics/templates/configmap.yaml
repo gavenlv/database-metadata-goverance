@@ -35,6 +35,10 @@ data:
       mutation-threshold: {{ .Values.anomaly.mutationThreshold }}
       non-replicated-threshold: {{ .Values.anomaly.nonReplicatedThreshold }}
       final-sql-threshold: {{ .Values.anomaly.finalSqlThreshold }}
+    workload:
+      window-hours: {{ .Values.workload.windowHours }}
+      low-perf-min-read-rows: {{ .Values.workload.lowPerfMinReadRows | int64 }}
+      low-perf-max-result-ratio: {{ .Values.workload.lowPerfMaxResultRatio }}
     logging:
       level:
         dev.clickhouse.metrics: INFO

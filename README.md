@@ -12,6 +12,8 @@ ClickHouse 集群指标与异常监控服务：Java 25 + Spring Boot 4 后端，
   - `non_replicated_table`：非复制 MergeTree 表（默认 > 0 告警）
   - `final_sql`：带 `FINAL` 的查询（默认每天 > 50 告警）
 - **历史趋势**：进程内保留最近 30 分钟采样，供折线图使用。
+- **工作负载视图**：按用户与按数据库的活跃查询、查询量、耗时、读写行数、存储占用，以及“扫描多、返回少”的低效查询。
+- **浅色 / 深色主题**：右上角一键切换，选择保存在浏览器本地。
 - **凭据热加载**：凭据文件周期性重读，Secret Manager 轮换密码后无需重启 Pod。
 
 ## 目录结构
@@ -64,6 +66,10 @@ java -jar target/clickhouse-metrics-dashboard-1.0.0.jar
 | `anomaly.non-replicated-threshold` | `0` | 非复制表告警阈值 |
 | `anomaly.final-sql-threshold` | `50` | FINAL 查询告警阈值 |
 | `anomaly.cache-ttl` | `30s` | `/api/anomalies` 汇总缓存时间 |
+| `workload.window-hours` | `24` | 用户/数据库工作负载视图窗口 |
+| `workload.low-perf-min-read-rows` | `1000000` | 低效查询的扫描行数下限 |
+| `workload.low-perf-max-result-ratio` | `0.01` | 低效查询的返回行数占比上限（1%） |
+| `workload.cache-ttl` | `30s` | 用户/数据库汇总缓存时间 |
 
 ## API
 
@@ -153,6 +159,20 @@ curl "http://localhost:8080/api/anomalies"
 ```
 
 `non_replicated_table` 是点状态（当前表数量），没有历史序列，因此只出现在 `/api/anomalies` 与 `/api/anomalies/non_replicated_table` 中。
+
+### 3) 工作负载指标（按用户 / 按数据库）
+
+| 方法 | 路径 | 参数 | 返回 |
+| --- | --- | --- | --- |
+| GET | `/api/workload/users` | - | 每个用户的活跃查询/连接数、查询数、失败数、平均与最大耗时、读取/写入行数、峰值内存、最后活跃时间 |
+| GET | `/api/workload/databases` | - | 每个库的表数、存储大小/行数、活跃查询、查询数、失败数、耗时合计、读取/写入行数、去重用户数 |
+| GET | `/api/workload/low-performance` | `database`、`hours=24`、`limit=50` | 扫描行数 ≥ `low-perf-min-read-rows` 且返回行数占比 ≤ `low-perf-max-result-ratio` 的查询，按扫描行数降序 |
+
+说明：
+
+- 活跃计数来自 `system.processes`，存储来自 `system.parts`，历史计数与低效查询来自 `system.query_log`。
+- 未开启 `query_log` 时，用户/数据库接口仍返回活跃与存储数据，历史字段显示 `—`，并通过 `historyAvailable=false` 与 `error` 说明原因。
+- 低效查询默认定义为：扫描 ≥ 100 万行且返回行数 ≤ 扫描行数的 1%，可通过 `workload.*` 调整。
 
 ## ClickHouse 侧准备
 
@@ -344,6 +364,7 @@ gcloud secrets versions add clickhouse-credentials-prod \
 | `clickhouse.retentionMinutes` | `30` | 历史保留 |
 | `clickhouse.credentialsRefresh` | `15s` | 凭据重读间隔 |
 | `anomaly.*` | 见上表 | 异常窗口与阈值 |
+| `workload.*` | 见上表 | 工作负载窗口、低效查询阈值 |
 | `secretManager.enabled` | `true` | 关闭后使用内联凭据 |
 | `secretManager.secretName` | `clickhouse-credentials-dev` | Secret Manager 中的 secret id |
 | `secretManager.refreshInterval` | `1m` | ESO 同步间隔 |

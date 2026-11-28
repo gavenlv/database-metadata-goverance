@@ -63,6 +63,14 @@ anomaly:
   nonReplicatedThreshold: 0
   finalSqlThreshold: 50
 
+# Workload breakdowns by user / database and the low performance query scan.
+workload:
+  windowHours: 24
+  # A query is "low performance" when it scans at least this many rows ...
+  lowPerfMinReadRows: 1000000
+  # ... and returns at most this fraction of the scanned rows.
+  lowPerfMaxResultRatio: 0.01
+
 secretManager:
   enabled: true
   # Secret Manager secret id (full payload is the credentials JSON described above).

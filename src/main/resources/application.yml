@@ -36,6 +36,15 @@ anomaly:
   final-sql-threshold: 50
   cache-ttl: 30s
 
+workload:
+  # window used by the per-user / per-database breakdowns
+  window-hours: 24
+  # "low performance" queries scan at least this many rows ...
+  low-perf-min-read-rows: 1000000
+  # ... and return at most this fraction of the scanned rows (0.01 = 1%)
+  low-perf-max-result-ratio: 0.01
+  cache-ttl: 30s
+
 logging:
   level:
     root: INFO
