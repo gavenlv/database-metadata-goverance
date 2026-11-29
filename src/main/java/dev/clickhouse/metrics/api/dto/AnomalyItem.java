@@ -17,6 +17,7 @@ public record AnomalyItem(
         String engine,
         Long tableRows,
         Long tableBytes,
-        String query
+        String query,
+        Boolean factJoin
 ) {
 }

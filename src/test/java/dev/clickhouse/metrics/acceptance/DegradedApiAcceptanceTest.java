@@ -51,7 +51,8 @@ class DegradedApiAcceptanceTest {
         @Bean
         @Primary
         AnomalyProperties anomalyProperties() {
-            return new AnomalyProperties(24, 60_000L, 0L, 0L, 50L, 0L, 50L, Duration.ofSeconds(30));
+            return new AnomalyProperties(24, 60_000L, 0L, 0L, 50L, 0L, 50L, 0L, 2, 1_000_000L,
+                    Duration.ofSeconds(30));
         }
 
         @Bean
@@ -73,7 +74,7 @@ class DegradedApiAcceptanceTest {
         JsonNode summary = json(get("/api/anomalies").body());
         JsonNode rules = summary.get("rules");
 
-        assertThat(rules.size()).isEqualTo(5);
+        assertThat(rules.size()).isEqualTo(6);
         assertThat(rules.get(0).get("count").asLong()).isZero();
         assertThat(rules.get(0).get("error").isNull()).isFalse();
         assertThat(rules.get(0).get("error").asText()).contains("query_log");
@@ -102,6 +103,22 @@ class DegradedApiAcceptanceTest {
         JsonNode lowPerformance = json(get("/api/workload/low-performance").body());
         assertThat(lowPerformance.get("total").asLong()).isZero();
         assertThat(lowPerformance.get("error").isNull()).isFalse();
+    }
+
+    @Test
+    void keepsMetadataInventoryWhenQueryLogIsMissing() throws Exception {
+        awaitHealth();
+
+        JsonNode overview = json(get("/api/metadata/overview").body());
+        assertThat(overview.get("tableCount").asLong()).isEqualTo(1);
+        assertThat(overview.get("alertCount").asLong()).isEqualTo(4);
+        assertThat(overview.get("usageAvailable").asBoolean()).isFalse();
+        assertThat(overview.get("usageError").asText()).contains("query_log");
+        assertThat(overview.get("error").isNull()).isTrue();
+
+        JsonNode objects = json(get("/api/metadata/objects?database=analytics").body());
+        assertThat(objects.get("total").asLong()).isEqualTo(2);
+        assertThat(objects.get("error").isNull()).isTrue();
     }
 
     @Test

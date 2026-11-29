@@ -16,7 +16,7 @@
             document.documentElement.dataset.theme = theme;
         })();
     </script>
-    <link rel="stylesheet" href="/styles.css?v=20261128d"/>
+    <link rel="stylesheet" href="/styles.css?v=20261128e"/>
     <link rel="icon"
           href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23ffd84d'/><g fill='%23090c11'><rect x='8' y='16' width='3.5' height='8'/><rect x='14' y='11' width='3.5' height='13'/><rect x='20' y='7' width='3.5' height='17'/></g></svg>"/>
 </head>
@@ -366,6 +366,116 @@
         </div>
     </section>
 
+    <div class="section-title">Metadata</div>
+
+    <section class="kpi-grid" id="metadataCards">
+        <div class="empty">Loading metadata…</div>
+    </section>
+
+    <section class="workload-grid">
+        <article class="panel">
+            <header class="panel-head">
+                <div>
+                    <h2>Objects per database</h2>
+                    <p>Tenant databases and their governance alerts · naming <span id="metadataNaming">—</span></p>
+                </div>
+                <span class="panel-badge" id="metadataDbBadge">—</span>
+            </header>
+            <div class="table-wrap table-wrap--tall">
+                <table>
+                    <thead>
+                    <tr>
+                        <th>Database</th>
+                        <th class="num">Tables</th>
+                        <th class="num">Views</th>
+                        <th class="num">Columns</th>
+                        <th class="num">Rows</th>
+                        <th class="num">Size</th>
+                        <th class="num">Naming</th>
+                        <th class="num">No desc</th>
+                    </tr>
+                    </thead>
+                    <tbody id="metadataDatabasesBody">
+                    <tr>
+                        <td colspan="8" class="empty">Loading databases…</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </article>
+
+        <article class="panel">
+            <header class="panel-head">
+                <div>
+                    <h2>Objects per user</h2>
+                    <p>Distinct objects accessed in the window (system.query_log)</p>
+                </div>
+                <span class="panel-badge" id="metadataUsersBadge">—</span>
+            </header>
+            <div class="table-wrap table-wrap--tall">
+                <table>
+                    <thead>
+                    <tr>
+                        <th>User</th>
+                        <th class="num">Objects</th>
+                        <th class="num">Databases</th>
+                        <th class="num">Queries</th>
+                        <th>Last seen</th>
+                    </tr>
+                    </thead>
+                    <tbody id="metadataUsersBody">
+                    <tr>
+                        <td colspan="5" class="empty">Loading users…</td>
+                    </tr>
+                    </tbody>
+                </table>
+            </div>
+        </article>
+    </section>
+
+    <section class="panel">
+        <header class="panel-head">
+            <div>
+                <h2>Objects</h2>
+                <p>Naming standard and description coverage · click a row for the DDL and columns</p>
+            </div>
+            <div class="metadata-filters">
+                <input id="metadataSearch" type="search" placeholder="Search object" aria-label="Search objects"/>
+                <select id="metadataType" aria-label="Filter by object type">
+                    <option value="all">All types</option>
+                    <option value="table">Tables</option>
+                    <option value="view">Views</option>
+                    <option value="dictionary">Dictionaries</option>
+                </select>
+                <select id="metadataDbFilter" aria-label="Filter by database">
+                    <option value="">All databases</option>
+                </select>
+                <span class="panel-badge" id="metadataObjectsBadge">—</span>
+            </div>
+        </header>
+        <div class="table-wrap table-wrap--tall">
+            <table>
+                <thead>
+                <tr>
+                    <th>Object</th>
+                    <th>Type</th>
+                    <th>Engine</th>
+                    <th class="num">Columns</th>
+                    <th class="num">Rows</th>
+                    <th class="num">Size</th>
+                    <th>Alerts</th>
+                    <th>Description</th>
+                </tr>
+                </thead>
+                <tbody id="metadataObjectsBody">
+                <tr>
+                    <td colspan="8" class="empty">Loading objects…</td>
+                </tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+
     <div class="section-title">Cluster</div>
 
     <section class="split-grid">
@@ -493,6 +603,43 @@
     </aside>
 </div>
 
+<div id="metadataModal" class="modal" hidden>
+    <div class="modal-backdrop" data-metadata-close></div>
+    <aside class="drawer drawer--wide" role="dialog" aria-modal="true" aria-labelledby="metadataModalTitle">
+        <header class="drawer-head">
+            <div>
+                <h2 id="metadataModalTitle">Object detail</h2>
+                <p id="metadataModalSub"></p>
+            </div>
+            <button id="metadataClose" class="icon-btn" type="button" aria-label="Close details">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+                     stroke-linecap="round">
+                    <path d="M6 6l12 12M18 6 6 18"/>
+                </svg>
+            </button>
+        </header>
+        <div class="drawer-toolbar">
+            <span class="muted" id="metadataModalNode">—</span>
+            <span class="panel-badge" id="metadataModalBadge">—</span>
+        </div>
+        <div class="user-summary" id="metadataSummary"></div>
+        <div class="drawer-section">
+            <h3>Alerts</h3>
+            <div class="metadata-alerts" id="metadataAlerts"></div>
+        </div>
+        <div class="drawer-section">
+            <h3>Columns</h3>
+            <div class="drawer-table" id="metadataColumns">
+                <div class="empty">Loading…</div>
+            </div>
+        </div>
+        <div class="drawer-section">
+            <h3>Definition</h3>
+            <pre class="code-block" id="metadataDdl">—</pre>
+        </div>
+    </aside>
+</div>
+
 <div id="userModal" class="modal" hidden>
     <div class="modal-backdrop" data-user-close></div>
     <aside class="drawer" role="dialog" aria-modal="true" aria-labelledby="userModalTitle">
@@ -528,6 +675,6 @@
     </aside>
 </div>
 
-<script src="/app.js?v=20261128d"></script>
+<script src="/app.js?v=20261128e"></script>
 </body>
 </html>

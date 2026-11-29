@@ -40,7 +40,18 @@ anomaly:
   mutation-threshold: 50
   non-replicated-threshold: 0
   final-sql-threshold: 50
+  # large joins: at least N joined tables and M scanned rows per query
+  large-join-threshold: 50
+  large-join-min-tables: 2
+  large-join-min-read-rows: 1000000
   cache-ttl: 30s
+
+metadata:
+  # snake_case by default; table and column names outside this pattern raise a naming alert
+  naming-pattern: "^[a-z][a-z0-9_]*$"
+  # upper bound of objects loaded per request (columns are capped at 20x this value)
+  max-objects: 2000
+  cache-ttl: 60s
 
 workload:
   # window used by the per-user / per-database breakdowns

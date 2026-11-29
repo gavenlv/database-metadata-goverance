@@ -12,14 +12,16 @@
             error_sql: '#ff6b7a',
             mutation: '#9b8cff',
             non_replicated_table: '#4cc9f0',
-            final_sql: '#ffd84d'
+            final_sql: '#ffd84d',
+            large_join: '#3ddc97'
         },
         light: {
             slow_sql: '#e8590c',
             error_sql: '#c92a2a',
             mutation: '#6741d9',
             non_replicated_table: '#0b7285',
-            final_sql: '#b7791f'
+            final_sql: '#b7791f',
+            large_join: '#2b8a3e'
         }
     };
 
@@ -66,6 +68,11 @@
         workloadRequestId: 0,
         lastWorkloadAt: 0,
         lastLowPerfAt: 0,
+        metadataOverview: null,
+        metadataObjects: null,
+        metadataOpen: null,
+        metadataRequestId: 0,
+        lastMetadataAt: 0,
         colors: new Map(),
         charts: [
             {id: 'chartThroughput', legend: 'legendThroughput'},
@@ -787,6 +794,14 @@
                 '</td><td class="mono">' + esc(item.table) + '</td><td>' + esc(item.engine) +
                 '</td><td class="num">' + fmtInt(item.tableRows) + '</td><td class="num">' +
                 fmtBytes(item.tableBytes) + '</td></tr>';
+        } else if (detail.rule === 'large_join') {
+            head = ['Time', 'Node', 'Database', 'User', 'Duration', 'Read rows', 'Joined tables', 'Query'];
+            row = (item) => '<tr><td>' + esc(item.eventTime) + '</td><td>' + esc(item.node) +
+                '</td><td>' + esc(item.database) + '</td><td>' + esc(item.user || '—') +
+                '</td><td class="num">' + fmtElapsed(item.durationSeconds) + '</td><td class="num">' +
+                fmtInt(item.readRows) + '</td><td class="mono">' + esc(item.table || '—') +
+                (item.factJoin ? ' <span class="meta-tag meta-tag--warn">fact × fact</span>' : '') +
+                '</td>' + queryCell(item.query) + '</tr>';
         } else if (detail.rule === 'error_sql') {
             head = ['Time', 'Node', 'Database', 'User', 'Exception', 'Query'];
             row = (item) => '<tr><td>' + esc(item.eventTime) + '</td><td>' + esc(item.node) +
@@ -1122,6 +1137,297 @@
         }
     }
 
+    /* ------------------------------------------------------------ metadata */
+
+    function metadataObjectsUrl() {
+        const params = new URLSearchParams({limit: '100'});
+        const database = $('metadataDbFilter') ? $('metadataDbFilter').value : '';
+        const type = $('metadataType') ? $('metadataType').value : 'all';
+        const search = $('metadataSearch') ? $('metadataSearch').value.trim() : '';
+        if (database) {
+            params.set('database', database);
+        }
+        if (type && type !== 'all') {
+            params.set('type', type);
+        }
+        if (search) {
+            params.set('search', search);
+        }
+        return '/api/metadata/objects?' + params.toString();
+    }
+
+    async function loadMetadata(force) {
+        const now = Date.now();
+        if (!force && now - state.lastMetadataAt < 60000) {
+            return;
+        }
+        state.lastMetadataAt = now;
+        try {
+            const [overview, objects] = await Promise.all([
+                getJSON('/api/metadata/overview?hours=24'),
+                getJSON(metadataObjectsUrl())
+            ]);
+            state.metadataOverview = overview;
+            state.metadataObjects = objects;
+            renderMetadataOverview(overview);
+            renderMetadataObjects(objects);
+            if (state.metadataOpen) {
+                loadMetadataObject(state.metadataOpen.database, state.metadataOpen.name);
+            }
+        } catch (error) {
+            console.error(error);
+            $('metadataCards').innerHTML =
+                '<div class="empty">Metadata unavailable — check the API.</div>';
+            $('metadataObjectsBody').innerHTML =
+                '<tr><td colspan="8" class="empty">Metadata API unavailable.</td></tr>';
+        }
+    }
+
+    async function loadMetadataObjects() {
+        try {
+            const report = await getJSON(metadataObjectsUrl());
+            state.metadataObjects = report;
+            renderMetadataObjects(report);
+        } catch (error) {
+            console.error(error);
+            $('metadataObjectsBody').innerHTML =
+                '<tr><td colspan="8" class="empty">Metadata API unavailable.</td></tr>';
+        }
+    }
+
+    function metadataKpi(label, value, sub) {
+        return '<article class="kpi">' +
+            '<div class="kpi-head"><span class="kpi-label">' + esc(label) + '</span></div>' +
+            '<div class="kpi-value">' + value + '</div>' +
+            '<div class="kpi-sub">' + esc(sub) + '</div>' +
+            '</article>';
+    }
+
+    function renderMetadataOverview(overview) {
+        const objects = (overview.tableCount || 0) + (overview.viewCount || 0) +
+            (overview.dictionaryCount || 0);
+        const missingDescriptions = (overview.missingTableComments || 0) +
+            (overview.missingColumnComments || 0);
+        $('metadataCards').innerHTML = [
+            metadataKpi('Objects', fmtInt(objects),
+                fmtInt(overview.tableCount) + ' tables · ' + fmtInt(overview.viewCount) + ' views'),
+            metadataKpi('Columns', fmtInt(overview.columnCount),
+                fmtInt(overview.databaseCount) + ' databases'),
+            metadataKpi('Naming violations', fmtInt(overview.namingViolations),
+                overview.namingPattern || 'naming standard'),
+            metadataKpi('Missing descriptions', fmtInt(missingDescriptions),
+                fmtInt(overview.missingTableComments) + ' tables · ' +
+                fmtInt(overview.missingColumnComments) + ' columns'),
+            metadataKpi('Governance alerts', fmtInt(overview.alertCount),
+                'naming and description findings')
+        ].join('');
+
+        $('metadataNaming').textContent = overview.namingPattern || '—';
+        $('metadataDbBadge').textContent = fmtInt(overview.databaseCount) + ' databases';
+        renderMetadataDatabases(overview.databases || []);
+        renderMetadataUsers(overview);
+
+        const select = $('metadataDbFilter');
+        const current = select.value;
+        select.innerHTML = '<option value="">All databases</option>' +
+            (overview.databases || []).map((database) =>
+                '<option value="' + esc(database.database) + '">' + esc(database.database) +
+                ' (' + fmtInt(database.tables + database.views + database.dictionaries) + ')</option>'
+            ).join('');
+        if (current && (overview.databases || []).some((database) => database.database === current)) {
+            select.value = current;
+        }
+
+        if (overview.error) {
+            $('metadataObjectsBadge').textContent = 'partial';
+        }
+    }
+
+    function renderMetadataDatabases(databases) {
+        const body = $('metadataDatabasesBody');
+        if (!databases.length) {
+            body.innerHTML = '<tr><td colspan="8" class="empty">No user databases found.</td></tr>';
+            return;
+        }
+        body.innerHTML = databases.map((database) => {
+            const noDesc = (database.missingTableComments || 0) + (database.missingColumnComments || 0);
+            return '<tr>' +
+                '<td class="mono">' + esc(database.database) + '</td>' +
+                '<td class="num">' + fmtInt(database.tables) + '</td>' +
+                '<td class="num">' + fmtInt(database.views) + '</td>' +
+                '<td class="num">' + fmtInt(database.columns) + '</td>' +
+                '<td class="num">' + fmtInt(database.rows) + '</td>' +
+                '<td class="num">' + fmtBytes(database.bytes) + '</td>' +
+                '<td class="num' + (database.namingViolations > 0 ? ' neg' : '') + '">' +
+                fmtInt(database.namingViolations) + '</td>' +
+                '<td class="num' + (noDesc > 0 ? ' neg' : '') + '">' + fmtInt(noDesc) + '</td>' +
+                '</tr>';
+        }).join('');
+    }
+
+    function renderMetadataUsers(overview) {
+        const body = $('metadataUsersBody');
+        const users = overview.users || [];
+        if (!overview.usageAvailable) {
+            $('metadataUsersBadge').textContent = 'query_log n/a';
+            body.innerHTML = '<tr><td colspan="5" class="empty">' +
+                esc(overview.usageError || 'system.query_log is not enabled.') + '</td></tr>';
+            return;
+        }
+        $('metadataUsersBadge').textContent = users.length + (users.length === 1 ? ' user' : ' users');
+        if (!users.length) {
+            body.innerHTML = '<tr><td colspan="5" class="empty">' +
+                'No object access logged in this window.</td></tr>';
+            return;
+        }
+        body.innerHTML = users.map((user) => '<tr>' +
+            '<td class="mono">' + esc(user.user) + '</td>' +
+            '<td class="num">' + fmtInt(user.objects) + '</td>' +
+            '<td class="num">' + fmtInt(user.databases) + '</td>' +
+            '<td class="num">' + fmtInt(user.queries) + '</td>' +
+            '<td class="mono">' + esc(shortTime(user.lastSeen)) + '</td>' +
+            '</tr>').join('');
+    }
+
+    function metadataAlertChips(object) {
+        const chips = [];
+        if (object.namingViolations > 0) {
+            chips.push('<span class="meta-tag meta-tag--warn">naming ' +
+                fmtInt(object.namingViolations) + '</span>');
+        }
+        if (object.missingTableComment) {
+            chips.push('<span class="meta-tag meta-tag--warn">no table desc</span>');
+        }
+        if (object.missingColumnComments > 0) {
+            chips.push('<span class="meta-tag meta-tag--warn">column desc ' +
+                fmtInt(object.missingColumnComments) + '</span>');
+        }
+        return chips.length ? chips.join(' ') : '<span class="meta-tag meta-tag--ok">OK</span>';
+    }
+
+    function renderMetadataObjects(report) {
+        const body = $('metadataObjectsBody');
+        const objects = report.objects || [];
+        $('metadataObjectsBadge').textContent = report.error
+            ? 'unavailable'
+            : fmtInt(report.total) + (report.total === 1 ? ' object' : ' objects') +
+              ' · ' + fmtInt(report.alertCount) + ' alerts';
+
+        if (report.error) {
+            body.innerHTML = '<tr><td colspan="8" class="empty">' + esc(report.error) + '</td></tr>';
+            return;
+        }
+        if (!objects.length) {
+            body.innerHTML = '<tr><td colspan="8" class="empty">No matching objects.</td></tr>';
+            return;
+        }
+
+        body.innerHTML = objects.map((object) => '<tr class="row-click" data-db="' +
+            esc(object.database) + '" data-table="' + esc(object.name) + '" title="View definition">' +
+            '<td class="mono"><span class="db">' + esc(object.database) + '.</span>' +
+            esc(object.name) + '</td>' +
+            '<td>' + esc(object.type) + '</td>' +
+            '<td class="mono">' + esc(object.engine || '—') + '</td>' +
+            '<td class="num">' + fmtInt(object.columnCount) + '</td>' +
+            '<td class="num">' + fmtInt(object.rows) + '</td>' +
+            '<td class="num">' + fmtBytes(object.bytes) + '</td>' +
+            '<td>' + metadataAlertChips(object) + '</td>' +
+            '<td>' + (object.comment ? esc(object.comment) : '<span class="muted">—</span>') + '</td>' +
+            '</tr>').join('');
+    }
+
+    function openMetadataObject(database, table) {
+        state.metadataOpen = {database: database, name: table};
+        state.metadataRequestId += 1;
+        $('metadataModalTitle').textContent = database + '.' + table;
+        $('metadataModalSub').textContent = 'Object definition and governance findings';
+        $('metadataModalNode').textContent = 'Loading…';
+        $('metadataModalBadge').textContent = '…';
+        $('metadataSummary').innerHTML = '';
+        $('metadataAlerts').innerHTML = '<div class="empty">Loading…</div>';
+        $('metadataColumns').innerHTML = '<div class="empty">Loading…</div>';
+        $('metadataDdl').textContent = '—';
+        $('metadataModal').hidden = false;
+        document.body.classList.add('modal-open');
+        loadMetadataObject(database, table);
+    }
+
+    function closeMetadata() {
+        state.metadataOpen = null;
+        state.metadataRequestId += 1;
+        $('metadataModal').hidden = true;
+        if (!state.anomalyOpenRule && !state.userOpen) {
+            document.body.classList.remove('modal-open');
+        }
+    }
+
+    async function loadMetadataObject(database, table) {
+        const requestId = ++state.metadataRequestId;
+        try {
+            const detail = await getJSON('/api/metadata/objects/' + encodeURIComponent(database) +
+                '/' + encodeURIComponent(table));
+            if (requestId !== state.metadataRequestId) {
+                return;
+            }
+            renderMetadataObject(detail);
+        } catch (error) {
+            if (requestId !== state.metadataRequestId) {
+                return;
+            }
+            console.error(error);
+            $('metadataModalBadge').textContent = 'Error';
+            $('metadataAlerts').innerHTML =
+                '<div class="empty">Failed to load the object definition.</div>';
+            $('metadataColumns').innerHTML = '';
+        }
+    }
+
+    function renderMetadataObject(detail) {
+        $('metadataModalSub').textContent = (detail.type || 'object') + ' · ' + (detail.engine || '—');
+        $('metadataModalNode').textContent = 'Node ' + (detail.node || '—') +
+            (detail.metadataModifiedAt ? ' · modified ' + shortTime(detail.metadataModifiedAt) : '');
+        $('metadataModalBadge').textContent = fmtInt((detail.alerts || []).length) + ' alerts';
+
+        $('metadataSummary').innerHTML = [
+            summaryCard('Rows', fmtInt(detail.rows)),
+            summaryCard('Size', fmtBytes(detail.bytes)),
+            summaryCard('Columns', fmtInt((detail.columns || []).length)),
+            summaryCard('Naming', detail.namingOk ? 'OK' : 'Violations'),
+            summaryCard('Description', detail.comment ? 'Present' : 'Missing')
+        ].join('');
+
+        const alerts = detail.alerts || [];
+        $('metadataAlerts').innerHTML = alerts.length
+            ? alerts.map((alert) => '<div class="metadata-alert">' +
+                '<span class="meta-tag meta-tag--warn">' + esc(alert.type) + '</span>' +
+                '<span class="metadata-alert-text">' + esc(alert.message) + '</span>' +
+                (alert.column ? '<span class="muted mono">' + esc(alert.column) + '</span>' : '') +
+                '</div>').join('')
+            : '<div class="empty">No governance findings for this object.</div>';
+
+        const columns = detail.columns || [];
+        $('metadataColumns').innerHTML = columns.length
+            ? '<table><thead><tr><th>Column</th><th>Type</th><th>Default</th>' +
+              '<th>Description</th><th>Naming</th></tr></thead><tbody>' +
+              columns.map((column) => '<tr>' +
+                  '<td class="mono">' + esc(column.name) + '</td>' +
+                  '<td class="mono">' + esc(column.type) + '</td>' +
+                  '<td class="mono">' + esc(column.defaultExpression || column.defaultKind || '—') +
+                  '</td>' +
+                  '<td>' + (column.comment ? esc(column.comment) : '<span class="muted">—</span>') +
+                  '</td>' +
+                  '<td>' + (column.namingOk ? '<span class="meta-tag meta-tag--ok">OK</span>'
+                      : '<span class="meta-tag meta-tag--warn">naming</span>') + '</td>' +
+                  '</tr>').join('') +
+              '</tbody></table>'
+            : '<div class="empty">No columns reported.</div>';
+
+        $('metadataDdl').textContent = detail.createTableQuery || '—';
+        if (detail.error) {
+            $('metadataModalBadge').textContent = 'partial';
+        }
+    }
+
     /* ------------------------------------------------------------ polling */
 
     function showError(error) {
@@ -1153,6 +1459,7 @@
             renderCharts(history);
             loadTables();
             loadAnomalies();
+            loadMetadata(force);
 
             const now = Date.now();
             if (force || now - state.lastWorkloadAt >= 30000) {
@@ -1238,6 +1545,9 @@
                 if (state.userOpen) {
                     closeUser();
                 }
+                if (state.metadataOpen) {
+                    closeMetadata();
+                }
             }
         });
         $('anomalyDbSelect').addEventListener('change', (event) => {
@@ -1253,6 +1563,22 @@
         });
         $('userClose').addEventListener('click', closeUser);
         document.querySelector('[data-user-close]').addEventListener('click', closeUser);
+
+        $('metadataObjectsBody').addEventListener('click', (event) => {
+            const row = event.target.closest('[data-db]');
+            if (row) {
+                openMetadataObject(row.dataset.db, row.dataset.table);
+            }
+        });
+        $('metadataClose').addEventListener('click', closeMetadata);
+        document.querySelector('[data-metadata-close]').addEventListener('click', closeMetadata);
+        $('metadataDbFilter').addEventListener('change', loadMetadataObjects);
+        $('metadataType').addEventListener('change', loadMetadataObjects);
+        let metadataSearchTimer = null;
+        $('metadataSearch').addEventListener('input', () => {
+            clearTimeout(metadataSearchTimer);
+            metadataSearchTimer = setTimeout(loadMetadataObjects, 300);
+        });
 
         let resizeTimer = null;
         window.addEventListener('resize', () => {

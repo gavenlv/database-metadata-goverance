@@ -16,12 +16,17 @@ public record AnomalyProperties(
         long mutationThreshold,
         long nonReplicatedThreshold,
         long finalSqlThreshold,
+        long largeJoinThreshold,
+        int largeJoinMinTables,
+        long largeJoinMinReadRows,
         Duration cacheTtl
 ) {
 
     public AnomalyProperties {
         windowHours = windowHours <= 0 ? 24 : Math.min(windowHours, 168);
         slowSqlMs = slowSqlMs <= 0 ? 60_000L : slowSqlMs;
+        largeJoinMinTables = largeJoinMinTables <= 1 ? 2 : largeJoinMinTables;
+        largeJoinMinReadRows = largeJoinMinReadRows <= 0 ? 1_000_000L : largeJoinMinReadRows;
         cacheTtl = cacheTtl == null ? Duration.ofSeconds(30) : cacheTtl;
     }
 }

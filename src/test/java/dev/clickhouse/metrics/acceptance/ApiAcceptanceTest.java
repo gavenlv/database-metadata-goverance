@@ -52,7 +52,8 @@ class ApiAcceptanceTest {
         @Bean
         @Primary
         AnomalyProperties anomalyProperties() {
-            return new AnomalyProperties(24, 60_000L, 0L, 0L, 50L, 0L, 50L, Duration.ofSeconds(30));
+            return new AnomalyProperties(24, 60_000L, 0L, 0L, 50L, 0L, 50L, 0L, 2, 1_000_000L,
+                    Duration.ofSeconds(30));
         }
 
         @Bean
@@ -113,7 +114,7 @@ class ApiAcceptanceTest {
         JsonNode summary = json(get("/api/anomalies").body());
         JsonNode rules = summary.get("rules");
 
-        assertThat(rules.size()).isEqualTo(5);
+        assertThat(rules.size()).isEqualTo(6);
         assertThat(rules.get(0).get("key").asText()).isEqualTo("slow_sql");
         assertThat(rules.get(0).get("count").asLong()).isEqualTo(2);
         assertThat(rules.get(0).get("breached").asBoolean()).isTrue();
@@ -122,6 +123,16 @@ class ApiAcceptanceTest {
         assertThat(rules.get(2).get("breached").asBoolean()).isTrue();
         assertThat(rules.get(3).get("count").asLong()).isEqualTo(3);
         assertThat(rules.get(4).get("count").asLong()).isEqualTo(51);
+        assertThat(rules.get(5).get("key").asText()).isEqualTo("large_join");
+        assertThat(rules.get(5).get("count").asLong()).isEqualTo(2);
+        assertThat(rules.get(5).get("breached").asBoolean()).isTrue();
+
+        JsonNode largeJoin = json(get("/api/anomalies/large_join?database=analytics&limit=10").body());
+        assertThat(largeJoin.get("total").asLong()).isEqualTo(2);
+        assertThat(largeJoin.get("items").get(0).get("readRows").asLong()).isEqualTo(5_000_000);
+        assertThat(largeJoin.get("items").get(0).get("factJoin").asBoolean()).isTrue();
+        assertThat(largeJoin.get("items").get(0).get("table").asText())
+                .contains("fact_orders").contains("fact_items");
 
         JsonNode detail = json(get("/api/anomalies/slow_sql?database=analytics&limit=10").body());
         assertThat(detail.get("total").asLong()).isEqualTo(2);
@@ -131,7 +142,7 @@ class ApiAcceptanceTest {
         assertThat(get("/api/anomalies/not_a_rule").status()).isEqualTo(404);
 
         JsonNode timeseries = json(get("/api/anomalies/timeseries?hours=24&bucketMinutes=60").body());
-        assertThat(timeseries.get("series").size()).isEqualTo(4);
+        assertThat(timeseries.get("series").size()).isEqualTo(5);
         assertThat(timeseries.get("buckets").size()).isEqualTo(25);
 
         long slowTotal = 0;
@@ -172,6 +183,37 @@ class ApiAcceptanceTest {
         assertThat(lowPerformance.get("items").get(0).get("resultRows").asLong()).isEqualTo(10);
         assertThat(lowPerformance.get("items").get(0).get("resultRatio").asDouble())
                 .isCloseTo(0.000005, within(1e-12));
+    }
+
+    @Test
+    void exposesMetadataOverviewObjectsAndDetail() throws Exception {
+        JsonNode overview = json(get("/api/metadata/overview?hours=24").body());
+        assertThat(overview.get("tableCount").asLong()).isEqualTo(1);
+        assertThat(overview.get("viewCount").asLong()).isEqualTo(1);
+        assertThat(overview.get("columnCount").asLong()).isEqualTo(3);
+        assertThat(overview.get("alertCount").asLong()).isEqualTo(4);
+        assertThat(overview.get("namingViolations").asLong()).isEqualTo(1);
+        assertThat(overview.get("missingTableComments").asLong()).isEqualTo(1);
+        assertThat(overview.get("missingColumnComments").asLong()).isEqualTo(2);
+        assertThat(overview.get("usageAvailable").asBoolean()).isTrue();
+        assertThat(overview.get("databases").get(0).get("database").asText()).isEqualTo("analytics");
+        assertThat(overview.get("users").get(0).get("user").asText()).isEqualTo("alice");
+        assertThat(overview.get("users").get(0).get("objects").asLong()).isEqualTo(2);
+
+        JsonNode objects = json(get("/api/metadata/objects?database=analytics&limit=10").body());
+        assertThat(objects.get("total").asLong()).isEqualTo(2);
+        assertThat(objects.get("objects").get(0).get("name").asText()).isEqualTo("events");
+        assertThat(objects.get("objects").get(0).get("alertCount").asLong()).isEqualTo(2);
+        assertThat(objects.get("objects").get(0).get("namingViolations").asLong()).isEqualTo(1);
+
+        JsonNode detail = json(get("/api/metadata/objects/analytics/events").body());
+        assertThat(detail.get("engine").asText()).isEqualTo("MergeTree");
+        assertThat(detail.get("columns").size()).isEqualTo(2);
+        assertThat(detail.get("columns").get(1).get("namingOk").asBoolean()).isFalse();
+        assertThat(detail.get("createTableQuery").asText()).contains("CREATE TABLE");
+        assertThat(detail.get("alerts").size()).isEqualTo(2);
+
+        assertThat(get("/api/metadata/objects/analytics/missing").status()).isEqualTo(404);
     }
 
     private JsonNode awaitSnapshot() throws Exception {

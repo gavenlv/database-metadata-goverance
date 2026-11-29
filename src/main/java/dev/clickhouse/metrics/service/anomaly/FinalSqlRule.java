@@ -104,7 +104,7 @@ public final class FinalSqlRule implements HistoryAnomalyRule {
                 items.add(new AnomalyItem(node, AnomalySql.databaseName(Rows.cell(row, 1)), Rows.cell(row, 2),
                         Rows.cell(row, 0), null, Rows.parseLong(Rows.cell(row, 3)) / 1000.0,
                         Rows.parseLong(Rows.cell(row, 4)), Rows.parseLong(Rows.cell(row, 5)), null, null,
-                        null, null, null, Rows.truncate(Rows.cell(row, 6), 2000)));
+                        null, null, null, Rows.truncate(Rows.cell(row, 6), 2000), null));
             }
         }
         return items;

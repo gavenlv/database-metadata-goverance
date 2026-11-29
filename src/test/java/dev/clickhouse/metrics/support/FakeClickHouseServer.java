@@ -91,10 +91,23 @@ public final class FakeClickHouseServer implements AutoCloseable {
             return ok("analytics\tevents\t100000\t50\t3\n");
         }
         if (sql.contains("FROM system.tables")) {
+            if (sql.contains("create_table_query")) {
+                return ok("""
+                        analytics\tevents\tMergeTree\t100000\t5000000\tevent log\t2026-11-28 10:00:00\tCREATE TABLE analytics.events (`id` UInt64, `BadName` String) ENGINE = MergeTree ORDER BY id
+                        analytics\tuser_events\tView\t0\t0\t\\N\t2026-11-28 10:00:00\tCREATE VIEW analytics.user_events AS SELECT * FROM analytics.events
+                        """);
+            }
             if (sql.contains("count() AS cnt")) {
                 return ok("non_replicated_table\tanalytics\t3\n");
             }
             return ok("analytics\tevents\tMergeTree\t50\t100000\n");
+        }
+        if (sql.contains("FROM system.columns")) {
+            return ok("""
+                    analytics\tevents\tid\tUInt64\tprimary key\t1\t\t\t1\t1
+                    analytics\tevents\tBadName\tString\t\\N\t2\t\t\t0\t0
+                    analytics\tuser_events\tid\tUInt64\t\\N\t1\t\t\t0\t0
+                    """);
         }
         if (sql.contains("FROM system.query_log")) {
             if (!queryLogAvailable) {
@@ -102,7 +115,7 @@ public final class FakeClickHouseServer implements AutoCloseable {
             }
             if (sql.contains("intDiv(toUnixTimestamp")) {
                 long bucket = Math.floorDiv(System.currentTimeMillis() / 1000, 3600) * 3600;
-                return ok("slow_sql\t" + bucket + "\t3\n");
+                return ok("slow_sql\t" + bucket + "\t3\nlarge_join\t" + bucket + "\t2\n");
             }
             if (sql.contains("UNION ALL")) {
                 return ok("""
@@ -110,7 +123,16 @@ public final class FakeClickHouseServer implements AutoCloseable {
                         error_sql\tanalytics\t1
                         mutation\tanalytics\t60
                         final_sql\tlogs\t51
+                        large_join\tanalytics\t2
                         """);
+            }
+            if (sql.contains("uniqExact(arrayJoin(tables))")) {
+                return ok("alice\t2\t1\t10\t2026-11-28 10:00:00\n");
+            }
+            if (sql.contains("arrayStringConcat(tables")) {
+                return ok("2026-11-28 10:00:00\tanalytics\talice\t30000\t5000000\t5000000\t"
+                        + "analytics.fact_orders, analytics.fact_items\t"
+                        + "SELECT * FROM analytics.fact_orders o JOIN analytics.fact_items i ON o.id = i.id\n");
             }
             if (sql.contains("AND user = 'alice'")) {
                 if (sql.contains("GROUP BY database")) {

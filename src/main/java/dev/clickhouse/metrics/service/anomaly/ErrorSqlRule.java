@@ -101,7 +101,7 @@ public final class ErrorSqlRule implements HistoryAnomalyRule {
                 items.add(new AnomalyItem(node, AnomalySql.databaseName(Rows.cell(row, 1)), Rows.cell(row, 2),
                         Rows.cell(row, 0), null, null, null, null,
                         Rows.truncate(exception, 500), null, null, null, null,
-                        Rows.truncate(Rows.cell(row, 5), 2000)));
+                        Rows.truncate(Rows.cell(row, 5), 2000), null));
             }
         }
         return items;

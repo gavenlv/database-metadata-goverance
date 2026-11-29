@@ -48,7 +48,7 @@ class AnomalyServiceTest {
         AnomalySummary summary = service.summary();
 
         assertThat(summary.windowHours()).isEqualTo(24);
-        assertThat(summary.rules()).hasSize(5);
+        assertThat(summary.rules()).hasSize(6);
 
         AnomalyRuleInfo slow = summary.rules().get(0);
         assertThat(slow.key()).isEqualTo("slow_sql");
@@ -69,11 +69,40 @@ class AnomalyServiceTest {
         assertThat(summary.rules().get(4).count()).isEqualTo(51);
         assertThat(summary.rules().get(4).breached()).isTrue();
 
+        AnomalyRuleInfo largeJoin = summary.rules().get(5);
+        assertThat(largeJoin.key()).isEqualTo("large_join");
+        assertThat(largeJoin.count()).isEqualTo(2);
+        assertThat(largeJoin.breached()).isTrue();
+        assertThat(largeJoin.historyAvailable()).isTrue();
+
         assertThat(summary.rules()).allSatisfy(rule -> assertThat(rule.error()).isNull());
     }
 
     @Test
-    void keepsTableRuleWhenQueryLogIsMissing() {
+    void parsesLargeJoinDetailsAndFlagsFactToFactJoins() {
+        answer(invocation -> {
+            String sql = invocation.getArgument(1);
+            if (sql.contains("arrayStringConcat(tables")) {
+                return rows(List.of("2026-11-28 10:00:00", "analytics", "alice", "30000",
+                        "5000000", "5000000", "analytics.fact_orders, analytics.fact_items",
+                        "SELECT * FROM analytics.fact_orders o JOIN analytics.fact_items i ON o.id = i.id"));
+            }
+            if (sql.contains("system.query_log")) {
+                return rows(List.of("large_join", "analytics", "2"));
+            }
+            return List.of();
+        });
+
+        AnomalyDetail detail = service.detail("large_join", null, 24, 10);
+
+        assertThat(detail.items()).hasSize(1);
+        assertThat(detail.items().getFirst().readRows()).isEqualTo(5_000_000);
+        assertThat(detail.items().getFirst().table()).contains("fact_orders").contains("fact_items");
+        assertThat(detail.items().getFirst().factJoin()).isTrue();
+    }
+
+    @Test
+    void reportsTableRuleErrorOnlyFromTablesQueries() {
         answer(invocation -> {
             String sql = invocation.getArgument(1);
             if (sql.contains("system.tables")) {
@@ -158,7 +187,7 @@ class AnomalyServiceTest {
 
         assertThat(timeseries.error()).isNull();
         assertThat(timeseries.buckets()).hasSize(25);
-        assertThat(timeseries.series()).hasSize(4);
+        assertThat(timeseries.series()).hasSize(5);
         assertThat(timeseries.series().getFirst().rule()).isEqualTo("slow_sql");
         assertThat(timeseries.series().getFirst().counts()).hasSize(25);
         assertThat(timeseries.series().getFirst().counts().stream().mapToLong(Long::longValue).sum())
@@ -208,7 +237,8 @@ class AnomalyServiceTest {
                             List.of("slow_sql", "analytics", "2"),
                             List.of("error_sql", "analytics", "1"),
                             List.of("mutation", "analytics", "60"),
-                            List.of("final_sql", "logs", "51"));
+                            List.of("final_sql", "logs", "51"),
+                            List.of("large_join", "analytics", "2"));
                 }
                 if (sql.contains("exception_code")) {
                     return rows(List.of("2026-11-28 10:00:00", "analytics", "alice", "47",
@@ -243,6 +273,6 @@ class AnomalyServiceTest {
 
     private static AnomalyProperties anomalyProperties(long slowThreshold) {
         return new AnomalyProperties(24, 60_000L, slowThreshold, 0L, 50L, 0L, 50L,
-                Duration.ofSeconds(30));
+                0L, 2, 1_000_000L, Duration.ofSeconds(30));
     }
 }

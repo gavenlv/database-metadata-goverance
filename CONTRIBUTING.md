@@ -53,7 +53,7 @@ src/main/java/dev/clickhouse/metrics/
     anomaly/
       AnomalyRule.java                规则接口
       HistoryAnomalyRule.java         query_log 规则接口（含时间序列）
-      SlowSqlRule / ErrorSqlRule / MutationRule / FinalSqlRule / NonReplicatedTableRule
+      SlowSqlRule / ErrorSqlRule / MutationRule / FinalSqlRule / NonReplicatedTableRule / LargeJoinRule
       AnomalyRuleRegistry.java        规则注册与 UNION 拼接
     workload/
       UserWorkloadService.java        按用户
@@ -61,6 +61,9 @@ src/main/java/dev/clickhouse/metrics/
       DatabaseWorkloadService.java    按数据库
       LowPerformanceService.java      低效查询
       WorkloadSql.java                工作负载 SQL
+    metadata/
+      MetadataService.java            对象清单、命名/注释告警、按用户对象统计
+      MetadataSql.java                元数据 SQL
   clickhouse/
     QueryGateway.java                 单节点查询端口
     ClickHouseClient.java             HTTP 实现
@@ -76,6 +79,7 @@ src/main/java/dev/clickhouse/metrics/
     ClickHouseProperties.java         节点、超时、采样、凭据文件
     AnomalyProperties.java            异常阈值与窗口
     WorkloadProperties.java           工作负载阈值与缓存
+    MetadataProperties.java           命名规范、对象上限与缓存
 src/main/resources/
   application.yml                     默认配置
   static/
@@ -87,6 +91,7 @@ src/test/java/dev/clickhouse/metrics/
   clickhouse/                         UT：解析、凭据热加载
   service/                            UT：指标与异常门面
   service/workload/                   UT：用户/数据库/低效查询
+  service/metadata/                   UT：对象清单、告警与按用户统计
   support/FakeClickHouseServer.java   测试用 ClickHouse HTTP 假服务
   acceptance/                         AT：正常与 query_log 缺失两套
 helm/clickhouse-metrics/              Helm Chart
@@ -104,10 +109,12 @@ flowchart LR
     Controllers --> Metrics["MetricsService<br/>采样 / 快照 / 历史"]
     Controllers --> Anomaly["AnomalyService<br/>规则编排 / 时间序列"]
     Controllers --> Workload["User / Database / LowPerformance<br/>工作负载服务"]
+    Controllers --> Metadata["MetadataService<br/>对象清单 / 规范告警"]
 
     Metrics --> Client["QueryGateway<br/>ClickHouseClient"]
     Anomaly --> Client
     Workload --> Client
+    Metadata --> Client
     Client -->|"HTTP 8123"| CH1[("ClickHouse 节点 1")]
     Client -->|"HTTP 8123"| CH2[("ClickHouse 节点 2")]
 
@@ -162,6 +169,7 @@ sequenceDiagram
 | `error_sql` | `system.query_log` | `type IN ('ExceptionWhileProcessing','ExceptionBeforeStart')`，count > 0 |
 | `mutation` | `system.query_log` | `query_kind = 'Mutation'`，24h count > 50 |
 | `final_sql` | `system.query_log` | `Settings['final'] = '1'`，24h count > 50 |
+| `large_join` | `system.query_log` | `length(tables) >= 2` 且 `read_rows >= 1000000`，24h count > 50；fact × fact 关联额外标记 |
 | `non_replicated_table` | `system.tables` | 非 `Replicated*MergeTree` 且非临时表，count > 0 |
 
 - 汇总：每个节点返回 `(rule, database, count)`，服务端按 rule/database 合并。
@@ -188,7 +196,21 @@ intDiv(toUnixTimestamp(event_time), bucketSeconds) * bucketSeconds AS bucket
 - 低效查询不缓存，前端额外限制为最多 5 分钟一次。
 - 数据库名在拼入 SQL 前会转义 `\` 与 `'`。
 
-### 4.4 凭据热加载
+### 4.4 元数据治理
+
+| 指标 | 来源 |
+| --- | --- |
+| 对象清单 | `system.tables`（类型、引擎、行数、大小、注释、DDL） |
+| 列清单 | `system.columns`（类型、默认值、注释、主键/排序键） |
+| 按用户对象数 | `system.query_log` 的 `tables` 数组，`uniqExact(arrayJoin(tables))` |
+| 命名告警 | 表名/列名不匹配 `metadata.naming-pattern` |
+| 注释告警 | `comment` 为空（表级与列级分别统计） |
+
+- ClickHouse 不记录对象 owner；“每用户对象数”表示窗口内该用户访问过的去重对象数。
+- `query_log` 不可用时，对象清单仍然返回，`usageAvailable=false` 且 `usageError` 说明原因。
+- 对象清单与汇总缓存 60 秒（`metadata.cache-ttl`）。
+
+### 4.5 凭据热加载
 
 ```mermaid
 sequenceDiagram
@@ -271,11 +293,11 @@ flowchart TB
 
 | 方法 | 路径 | 参数 | 返回 |
 | --- | --- | --- | --- |
-| GET | `/api/anomalies` | 无 | 5 条规则 + `byDatabase`，30s 缓存 |
+| GET | `/api/anomalies` | 无 | 6 条规则 + `byDatabase`，30s 缓存 |
 | GET | `/api/anomalies/timeseries` | `database`(可选)、`hours`(24)、`bucketMinutes`(60) | 每条规则的桶计数 |
 | GET | `/api/anomalies/{rule}` | `database`(可选)、`hours`(24)、`limit`(200) | 精确总数 + 明细行 |
 
-规则 key：`slow_sql`、`error_sql`、`mutation`、`non_replicated_table`、`final_sql`。
+规则 key：`slow_sql`、`error_sql`、`mutation`、`non_replicated_table`、`final_sql`、`large_join`。
 
 ### 6.3 工作负载接口
 
@@ -286,7 +308,15 @@ flowchart TB
 | GET | `/api/workload/databases` | 无 | 按库：表数、part、存储、查询量、耗时、用户数 |
 | GET | `/api/workload/low-performance` | `database`(可选)、`hours`(24)、`limit`(50) | 扫描多、返回少的 SQL |
 
-### 6.4 约定
+### 6.4 元数据治理接口
+
+| 方法 | 路径 | 参数 | 返回 |
+| --- | --- | --- | --- |
+| GET | `/api/metadata/overview` | `hours`(24) | 对象/列/存储汇总、命名与注释告警、按库汇总、按用户对象数 |
+| GET | `/api/metadata/objects` | `database`(可选)、`type`(all)、`search`、`limit`(100) | 对象清单与告警摘要 |
+| GET | `/api/metadata/objects/{database}/{table}` | 无 | DDL、列定义与告警明细；不存在返回 404 |
+
+### 6.5 约定
 
 - 数值参数超界会被**收敛**到允许范围，而不是返回 400。
 - 未知 rule 返回 `404`。
@@ -409,7 +439,7 @@ java -jar target/clickhouse-metrics-dashboard-1.0.0.jar
 mvn test
 ```
 
-当前共 **37** 个测试，全部使用 JUnit 5 + AssertJ + Mockito，不依赖外部 ClickHouse。
+当前共 **47** 个测试，全部使用 JUnit 5 + AssertJ + Mockito，不依赖外部 ClickHouse。
 
 只跑某一类：
 
@@ -433,6 +463,7 @@ mvn -Dtest=DegradedApiAcceptanceTest test
 | `UserDrilldownServiceTest` | 单用户按库拆分、最慢查询排序、query_log 缺失降级 |
 | `DatabaseWorkloadServiceTest` | 存储、活跃与历史数据库合并 |
 | `LowPerformanceServiceTest` | 低效查询排序与比例、数据库转义、query_log 缺失 |
+| `MetadataServiceTest` | 对象/列/告警汇总、类型与搜索过滤、详情 DDL、未知对象、query_log 缺失降级 |
 
 UT 原则：
 
@@ -444,8 +475,8 @@ UT 原则：
 
 | 测试类 | 场景 |
 | --- | --- |
-| `ApiAcceptanceTest` | 完整 Spring Boot + 假 ClickHouse：静态页、health/snapshot、history/tables、异常汇总/明细/时间序列、工作负载三个接口 |
-| `DegradedApiAcceptanceTest` | `system.query_log` 返回 500：异常规则保留非复制表、工作负载保留活跃与存储、health 仍 UP |
+| `ApiAcceptanceTest` | 完整 Spring Boot + 假 ClickHouse：静态页、health/snapshot、history/tables、异常汇总/明细/时间序列（含 large_join）、工作负载、元数据概览/对象/详情 |
+| `DegradedApiAcceptanceTest` | `system.query_log` 返回 500：异常规则保留非复制表、工作负载保留活跃与存储、元数据清单保留且 usageAvailable=false、health 仍 UP |
 
 实现方式：
 

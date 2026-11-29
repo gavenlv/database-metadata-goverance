@@ -85,7 +85,7 @@ public final class NonReplicatedTableRule implements AnomalyRule {
             if (row.size() >= 5) {
                 items.add(new AnomalyItem(node, AnomalySql.databaseName(Rows.cell(row, 0)), null, null,
                         null, null, null, null, null, Rows.cell(row, 1), Rows.cell(row, 2),
-                        Rows.parseLong(Rows.cell(row, 3)), Rows.parseLong(Rows.cell(row, 4)), null));
+                        Rows.parseLong(Rows.cell(row, 3)), Rows.parseLong(Rows.cell(row, 4)), null, null));
             }
         }
         return items;

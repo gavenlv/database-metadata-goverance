@@ -104,7 +104,7 @@ public final class MutationRule implements HistoryAnomalyRule {
                 items.add(new AnomalyItem(node, AnomalySql.databaseName(Rows.cell(row, 1)), Rows.cell(row, 2),
                         Rows.cell(row, 0), Rows.cell(row, 3), Rows.parseLong(Rows.cell(row, 4)) / 1000.0,
                         null, null, null, null, null, null, null,
-                        Rows.truncate(Rows.cell(row, 5), 2000)));
+                        Rows.truncate(Rows.cell(row, 5), 2000), null));
             }
         }
         return items;

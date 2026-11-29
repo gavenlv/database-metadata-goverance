@@ -27,7 +27,8 @@ public class AnomalyRuleRegistry {
                 new ErrorSqlRule(config),
                 new MutationRule(config),
                 new NonReplicatedTableRule(config),
-                new FinalSqlRule(config));
+                new FinalSqlRule(config),
+                new LargeJoinRule(config));
         Map<String, AnomalyRule> index = new LinkedHashMap<>();
         for (AnomalyRule rule : rules) {
             index.put(rule.key(), rule);

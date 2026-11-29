@@ -11,6 +11,8 @@ ClickHouse 集群指标与异常监控服务：Java 25 + Spring Boot 4 后端，
   - `mutation`：ALTER UPDATE/DELETE Mutation（默认每天 > 50 告警）
   - `non_replicated_table`：非复制 MergeTree 表（默认 > 0 告警）
   - `final_sql`：带 `FINAL` 的查询（默认每天 > 50 告警）
+  - `large_join`：关联 ≥ 2 张表且扫描 ≥ 100 万行的 SELECT（默认每天 > 50 告警）；同时标记 fact × fact 关联，便于识别本应在 ETL 中完成的关联
+- **元数据治理**：按数据库（租户）统计对象数量，按用户统计访问过的对象数量；点击对象可查看建表语句与列定义，并对命名规范、表/列注释缺失发出告警。
 - **历史趋势**：进程内保留最近 30 分钟采样，供折线图使用。
 - **工作负载视图**：按用户与按数据库的活跃查询、查询量、耗时、读写行数、存储占用，以及“扫描多、返回少”的低效查询。
 - **浅色 / 深色主题**：右上角一键切换，选择保存在浏览器本地。
@@ -21,9 +23,9 @@ ClickHouse 集群指标与异常监控服务：Java 25 + Spring Boot 4 后端，
 ```
 src/main/java/dev/clickhouse/metrics/
   api/            REST Controller 与 DTO
-  service/        MetricsService（采样）与 AnomalyService（异常规则）
+  service/        MetricsService（采样）、AnomalyService（异常规则）、workload（工作负载）、metadata（元数据治理）
   clickhouse/     ClickHouse HTTP 客户端与凭据热加载
-  config/         clickhouse / anomaly 配置属性
+  config/         clickhouse / anomaly / workload / metadata 配置属性
 src/main/resources/
   static/         Dashboard（index.html / app.js / styles.css）
   application.yml
@@ -65,7 +67,13 @@ java -jar target/clickhouse-metrics-dashboard-1.0.0.jar
 | `anomaly.mutation-threshold` | `50` | Mutation 告警阈值 |
 | `anomaly.non-replicated-threshold` | `0` | 非复制表告警阈值 |
 | `anomaly.final-sql-threshold` | `50` | FINAL 查询告警阈值 |
+| `anomaly.large-join-threshold` | `50` | 大表关联查询告警阈值 |
+| `anomaly.large-join-min-tables` | `2` | 大表关联的最少关联表数 |
+| `anomaly.large-join-min-read-rows` | `1000000` | 大表关联的单次扫描行数下限 |
 | `anomaly.cache-ttl` | `30s` | `/api/anomalies` 汇总缓存时间 |
+| `metadata.naming-pattern` | `^[a-z][a-z0-9_]*$` | 表/列命名规范（Java 正则） |
+| `metadata.max-objects` | `2000` | 单次元数据请求最多加载的对象数 |
+| `metadata.cache-ttl` | `60s` | 元数据清单缓存时间 |
 | `workload.window-hours` | `24` | 用户/数据库工作负载视图窗口 |
 | `workload.low-perf-min-read-rows` | `1000000` | 低效查询的扫描行数下限 |
 | `workload.low-perf-max-result-ratio` | `0.01` | 低效查询的返回行数占比上限（1%） |
@@ -77,7 +85,7 @@ java -jar target/clickhouse-metrics-dashboard-1.0.0.jar
 
 - Base URL 为 `/api`，全部为 `GET`，返回 `application/json`。
 - `database` 为可选参数，不传表示所有数据库；系统库（`system`、`information_schema`）始终排除。
-- 分页/窗口参数会被自动收敛：`hours` 限定 1–168，`bucketMinutes` 限定 5–240，`limit` 限定 1–500（`/api/tables` 为 1–50）。
+- 分页/窗口参数会被自动收敛：`hours` 限定 1–168，`bucketMinutes` 限定 5–240，`limit` 限定 1–500（`/api/tables` 为 1–50，`/api/metadata/objects` 上限为 `metadata.max-objects`）。
 - 查询类异常规则依赖 ClickHouse 的 `system.query_log`；节点未开启时，该规则返回 `count=0`、`historyAvailable=true` 且 `error` 字段说明原因，不会导致整个接口失败（见“ClickHouse 侧准备”）。
 
 ### 1) 仅返回指标（集群/节点维度，无 database 参数）
@@ -95,11 +103,11 @@ java -jar target/clickhouse-metrics-dashboard-1.0.0.jar
 
 | 方法 | 路径 | 参数 | 返回 |
 | --- | --- | --- | --- |
-| GET | `/api/anomalies` | - | 5 条规则的最新计数，每条规则含 `byDatabase` 数组 |
+| GET | `/api/anomalies` | - | 6 条规则的最新计数，每条规则含 `byDatabase` 数组 |
 | GET | `/api/anomalies/{rule}` | `database`、`hours=24`、`limit=200` | 单条规则的按库计数 + 明细（慢查询/失败查询/Mutation/表） |
 | GET | `/api/anomalies/timeseries` | `database`、`hours=24`、`bucketMinutes=60` | 过去 N 小时每个时间桶的计数，按规则返回序列 |
 
-`{rule}` 取值：`slow_sql`、`error_sql`、`mutation`、`non_replicated_table`、`final_sql`；未知规则返回 404。
+`{rule}` 取值：`slow_sql`、`error_sql`、`mutation`、`non_replicated_table`、`final_sql`、`large_join`；未知规则返回 404。
 
 示例：
 
@@ -152,7 +160,8 @@ curl "http://localhost:8080/api/anomalies"
     { "rule": "slow_sql", "counts": [0, 1, 2, "..." ] },
     { "rule": "error_sql", "counts": [0, 0, 1, "..." ] },
     { "rule": "mutation", "counts": [0, 0, 0, "..." ] },
-    { "rule": "final_sql", "counts": [1, 0, 0, "..." ] }
+    { "rule": "final_sql", "counts": [1, 0, 0, "..." ] },
+    { "rule": "large_join", "counts": [0, 2, 1, "..." ] }
   ],
   "error": null
 }
@@ -193,10 +202,24 @@ curl "http://localhost:8080/api/anomalies"
 - 该节流按浏览器页面实例计时；多个访问者/标签页会各自计算。如需全局限制，可在网关层限流，或为 `low-performance` 增加服务端缓存。
 - 低效查询结果不做服务端缓存，每次请求都是实时扫描，以保证结果准确。
 
+### 4) 元数据治理（对象清单 / 规范告警）
+
+| 方法 | 路径 | 参数 | 返回 |
+| --- | --- | --- | --- |
+| GET | `/api/metadata/overview` | `hours=24` | 对象总数（表/视图/字典/列）、存储与行数、命名违规、表/列注释缺失、按库汇总、按用户访问的对象数 |
+| GET | `/api/metadata/objects` | `database`、`type=all`、`search`、`limit=100` | 对象清单，含类型、引擎、列数、行数、大小、告警与描述 |
+| GET | `/api/metadata/objects/{database}/{table}` | - | 建表语句、列定义（类型/默认值/注释/命名检查）与告警明细；对象不存在返回 404 |
+
+说明：
+
+- ClickHouse 没有建表人/owner 概念，因此“每个用户多少对象”使用 `system.query_log.tables` 统计**窗口内每个用户访问过的去重对象数**；`query_log` 未开启时该部分返回 `usageAvailable=false` 与友好的 `usageError`，对象清单仍然可用。
+- 命名规范由 `metadata.naming-pattern` 控制（默认 `snake_case`），对表名与列名同时生效。
+- 告警类型：`naming`、`missing_table_comment`、`missing_column_comment`。
+
 ## ClickHouse 侧准备
 
 1. **只读账号**：为监控创建一个只读用户（例如 `dashboard`），使用 `readonly` profile，仅授予 `SELECT` 权限；应用只查询 `system.*` 表。
-2. **开启 query_log**（4 条依赖它的规则必需）：
+2. **开启 query_log**（5 条依赖它的规则必需）：
 
 ```xml
 <clickhouse>

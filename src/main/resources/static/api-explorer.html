@@ -16,7 +16,7 @@
             document.documentElement.dataset.theme = theme;
         })();
     </script>
-    <link rel="stylesheet" href="/styles.css?v=20261128c"/>
+    <link rel="stylesheet" href="/styles.css?v=20261128e"/>
     <link rel="icon"
           href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%23ffd84d'/><g fill='%23090c11'><rect x='8' y='16' width='3.5' height='8'/><rect x='14' y='11' width='3.5' height='13'/><rect x='20' y='7' width='3.5' height='17'/></g></svg>"/>
     <style>
@@ -519,7 +519,7 @@
                         in: 'path',
                         type: 'select',
                         default: 'slow_sql',
-                        options: ['slow_sql', 'error_sql', 'mutation', 'non_replicated_table', 'final_sql']
+                        options: ['slow_sql', 'error_sql', 'mutation', 'non_replicated_table', 'final_sql', 'large_join']
                     },
                     {name: 'database', type: 'text', default: '', placeholder: 'optional'},
                     {name: 'hours', type: 'number', default: '24', min: 1, max: 168},
@@ -564,6 +564,45 @@
                     {name: 'database', type: 'text', default: '', placeholder: 'optional'},
                     {name: 'hours', type: 'number', default: '24', min: 1, max: 168},
                     {name: 'limit', type: 'number', default: '50', min: 1, max: 500}
+                ]
+            },
+            {
+                id: 'metadata-overview',
+                group: 'Metadata',
+                method: 'GET',
+                path: '/api/metadata/overview',
+                desc: 'Object inventory per database plus governance alerts and per-user object usage.',
+                params: [
+                    {name: 'hours', type: 'number', default: '24', min: 1, max: 168}
+                ]
+            },
+            {
+                id: 'metadata-objects',
+                group: 'Metadata',
+                method: 'GET',
+                path: '/api/metadata/objects',
+                desc: 'Objects with naming and description alerts, filterable by database, type and search.',
+                params: [
+                    {name: 'database', type: 'text', default: '', placeholder: 'optional'},
+                    {
+                        name: 'type',
+                        type: 'select',
+                        default: 'all',
+                        options: ['all', 'table', 'view', 'dictionary']
+                    },
+                    {name: 'search', type: 'text', default: '', placeholder: 'optional'},
+                    {name: 'limit', type: 'number', default: '100', min: 1, max: 2000}
+                ]
+            },
+            {
+                id: 'metadata-object',
+                group: 'Metadata',
+                method: 'GET',
+                path: '/api/metadata/objects/{database}/{table}',
+                desc: 'Table definition, columns and governance alerts of a single object.',
+                params: [
+                    {name: 'database', in: 'path', type: 'text', default: 'analytics'},
+                    {name: 'table', in: 'path', type: 'text', default: 'events'}
                 ]
             }
         ];
