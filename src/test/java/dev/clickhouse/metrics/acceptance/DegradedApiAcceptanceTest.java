@@ -111,7 +111,7 @@ class DegradedApiAcceptanceTest {
 
         JsonNode overview = json(get("/api/metadata/overview").body());
         assertThat(overview.get("tableCount").asLong()).isEqualTo(1);
-        assertThat(overview.get("alertCount").asLong()).isEqualTo(4);
+        assertThat(overview.get("alertCount").asLong()).isEqualTo(7);
         assertThat(overview.get("usageAvailable").asBoolean()).isFalse();
         assertThat(overview.get("usageError").asText()).contains("query_log");
         assertThat(overview.get("error").isNull()).isTrue();

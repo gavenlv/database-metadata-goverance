@@ -71,7 +71,11 @@ java -jar target/clickhouse-metrics-dashboard-1.0.0.jar
 | `anomaly.large-join-min-tables` | `2` | 大表关联的最少关联表数 |
 | `anomaly.large-join-min-read-rows` | `1000000` | 大表关联的单次扫描行数下限 |
 | `anomaly.cache-ttl` | `30s` | `/api/anomalies` 汇总缓存时间 |
-| `metadata.naming-pattern` | `^[a-z][a-z0-9_]*$` | 表/列命名规范（Java 正则） |
+| `metadata.naming-pattern` | `^[a-z][a-z0-9_]*$` | 列命名规范（Java 正则） |
+| `metadata.naming-prefixes` | `stg_,dwd_,dws_,ads_,dim_` | 表/视图必须使用的分层前缀 |
+| `metadata.view-suffix` | `_v` | 普通视图名后缀 |
+| `metadata.materialized-view-suffix` | `_mv` | 物化视图名后缀 |
+| `metadata.replicated-table-suffix` | `_rmt` | 复制表（ReplicatedMergeTree 族）名后缀 |
 | `metadata.max-objects` | `2000` | 单次元数据请求最多加载的对象数 |
 | `metadata.cache-ttl` | `60s` | 元数据清单缓存时间 |
 | `workload.window-hours` | `24` | 用户/数据库工作负载视图窗口 |
@@ -209,12 +213,14 @@ curl "http://localhost:8080/api/anomalies"
 | GET | `/api/metadata/overview` | `hours=24` | 对象总数（表/视图/字典/列）、存储与行数、命名违规、表/列注释缺失、按库汇总、按用户访问的对象数 |
 | GET | `/api/metadata/objects` | `database`、`type=all`、`search`、`limit=100` | 对象清单，含类型、引擎、列数、行数、大小、告警与描述 |
 | GET | `/api/metadata/objects/{database}/{table}` | - | 建表语句、列定义（类型/默认值/注释/命名检查）与告警明细；对象不存在返回 404 |
+| GET | `/api/metadata/alerts` | `database`(可选)、`type=all`、`limit=200` | 命名前缀/后缀与缺失描述告警列表，可按库与告警类型过滤 |
 
 说明：
 
 - ClickHouse 没有建表人/owner 概念，因此“每个用户多少对象”使用 `system.query_log.tables` 统计**窗口内每个用户访问过的去重对象数**；`query_log` 未开启时该部分返回 `usageAvailable=false` 与友好的 `usageError`，对象清单仍然可用。
-- 命名规范由 `metadata.naming-pattern` 控制（默认 `snake_case`），对表名与列名同时生效。
-- 告警类型：`naming`、`missing_table_comment`、`missing_column_comment`。
+- 对象命名规则：表/视图名必须以 `metadata.naming-prefixes` 中的分层前缀开头（默认 `stg_`、`dwd_`、`dws_`、`ads_`、`dim_`），并按对象类型使用后缀：普通视图 `_v`、物化视图 `_mv`、ReplicatedMergeTree 族表 `_rmt`；列名遵循 `metadata.naming-pattern`（默认 `snake_case`）。
+- 描述覆盖：表/视图 `comment` 为空产生 `missing_table_comment`，列 `comment` 为空产生 `missing_column_comment`。
+- 告警类型：`naming_prefix`、`naming_suffix`、`naming`（列命名）、`missing_table_comment`、`missing_column_comment`；`/api/metadata/alerts?type=naming` 返回全部命名类告警，`type=description` 返回全部描述缺失告警。
 
 ## ClickHouse 侧准备
 

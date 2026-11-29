@@ -12,6 +12,8 @@ public record MetadataDatabase(
         long bytes,
         long rows,
         long namingViolations,
+        long namingPrefixViolations,
+        long namingSuffixViolations,
         long missingTableComments,
         long missingColumnComments,
         long alertCount

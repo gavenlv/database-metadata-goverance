@@ -17,6 +17,8 @@ public record MetadataObject(
         String comment,
         boolean namingOk,
         long namingViolations,
+        long namingPrefixViolations,
+        long namingSuffixViolations,
         long missingColumnComments,
         boolean missingTableComment,
         long alertCount,

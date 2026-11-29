@@ -191,8 +191,11 @@ class ApiAcceptanceTest {
         assertThat(overview.get("tableCount").asLong()).isEqualTo(1);
         assertThat(overview.get("viewCount").asLong()).isEqualTo(1);
         assertThat(overview.get("columnCount").asLong()).isEqualTo(3);
-        assertThat(overview.get("alertCount").asLong()).isEqualTo(4);
-        assertThat(overview.get("namingViolations").asLong()).isEqualTo(1);
+        assertThat(overview.get("alertCount").asLong()).isEqualTo(7);
+        assertThat(overview.get("namingViolations").asLong()).isEqualTo(4);
+        assertThat(overview.get("namingPrefixViolations").asLong()).isEqualTo(2);
+        assertThat(overview.get("namingSuffixViolations").asLong()).isEqualTo(1);
+        assertThat(overview.get("namingRule").asText()).contains("stg_", "_v", "_mv", "_rmt");
         assertThat(overview.get("missingTableComments").asLong()).isEqualTo(1);
         assertThat(overview.get("missingColumnComments").asLong()).isEqualTo(2);
         assertThat(overview.get("usageAvailable").asBoolean()).isTrue();
@@ -202,16 +205,32 @@ class ApiAcceptanceTest {
 
         JsonNode objects = json(get("/api/metadata/objects?database=analytics&limit=10").body());
         assertThat(objects.get("total").asLong()).isEqualTo(2);
-        assertThat(objects.get("objects").get(0).get("name").asText()).isEqualTo("events");
-        assertThat(objects.get("objects").get(0).get("alertCount").asLong()).isEqualTo(2);
-        assertThat(objects.get("objects").get(0).get("namingViolations").asLong()).isEqualTo(1);
+        JsonNode events = null;
+        for (JsonNode object : objects.get("objects")) {
+            if ("events".equals(object.get("name").asText())) {
+                events = object;
+            }
+        }
+        assertThat(events).isNotNull();
+        assertThat(events.get("alertCount").asLong()).isEqualTo(3);
+        assertThat(events.get("namingViolations").asLong()).isEqualTo(2);
+        assertThat(events.get("namingPrefixViolations").asLong()).isEqualTo(1);
 
         JsonNode detail = json(get("/api/metadata/objects/analytics/events").body());
         assertThat(detail.get("engine").asText()).isEqualTo("MergeTree");
         assertThat(detail.get("columns").size()).isEqualTo(2);
         assertThat(detail.get("columns").get(1).get("namingOk").asBoolean()).isFalse();
         assertThat(detail.get("createTableQuery").asText()).contains("CREATE TABLE");
-        assertThat(detail.get("alerts").size()).isEqualTo(2);
+        assertThat(detail.get("alerts").size()).isEqualTo(3);
+
+        JsonNode alerts = json(get("/api/metadata/alerts?database=analytics").body());
+        assertThat(alerts.get("total").asLong()).isEqualTo(7);
+        assertThat(alerts.get("counts").get("naming_prefix").asLong()).isEqualTo(2);
+        assertThat(alerts.get("counts").get("naming_suffix").asLong()).isEqualTo(1);
+        assertThat(alerts.get("alerts").size()).isEqualTo(7);
+
+        JsonNode descriptionAlerts = json(get("/api/metadata/alerts?type=description").body());
+        assertThat(descriptionAlerts.get("total").asLong()).isEqualTo(3);
 
         assertThat(get("/api/metadata/objects/analytics/missing").status()).isEqualTo(404);
     }

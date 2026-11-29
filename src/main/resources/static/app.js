@@ -1156,6 +1156,19 @@
         return '/api/metadata/objects?' + params.toString();
     }
 
+    function metadataAlertsUrl() {
+        const params = new URLSearchParams({limit: '200'});
+        const database = $('metadataAlertDbFilter') ? $('metadataAlertDbFilter').value : '';
+        const type = $('metadataAlertTypeFilter') ? $('metadataAlertTypeFilter').value : 'all';
+        if (database) {
+            params.set('database', database);
+        }
+        if (type && type !== 'all') {
+            params.set('type', type);
+        }
+        return '/api/metadata/alerts?' + params.toString();
+    }
+
     async function loadMetadata(force) {
         const now = Date.now();
         if (!force && now - state.lastMetadataAt < 60000) {
@@ -1163,14 +1176,16 @@
         }
         state.lastMetadataAt = now;
         try {
-            const [overview, objects] = await Promise.all([
+            const [overview, objects, alerts] = await Promise.all([
                 getJSON('/api/metadata/overview?hours=24'),
-                getJSON(metadataObjectsUrl())
+                getJSON(metadataObjectsUrl()),
+                getJSON(metadataAlertsUrl())
             ]);
             state.metadataOverview = overview;
             state.metadataObjects = objects;
             renderMetadataOverview(overview);
             renderMetadataObjects(objects);
+            renderMetadataAlerts(alerts);
             if (state.metadataOpen) {
                 loadMetadataObject(state.metadataOpen.database, state.metadataOpen.name);
             }
@@ -1180,6 +1195,8 @@
                 '<div class="empty">Metadata unavailable — check the API.</div>';
             $('metadataObjectsBody').innerHTML =
                 '<tr><td colspan="8" class="empty">Metadata API unavailable.</td></tr>';
+            $('metadataAlertBody').innerHTML =
+                '<tr><td colspan="4" class="empty">Metadata alerts unavailable.</td></tr>';
         }
     }
 
@@ -1195,12 +1212,38 @@
         }
     }
 
+    async function loadMetadataAlerts() {
+        try {
+            const report = await getJSON(metadataAlertsUrl());
+            renderMetadataAlerts(report);
+        } catch (error) {
+            console.error(error);
+            $('metadataAlertBody').innerHTML =
+                '<tr><td colspan="4" class="empty">Metadata alerts unavailable.</td></tr>';
+        }
+    }
+
     function metadataKpi(label, value, sub) {
         return '<article class="kpi">' +
             '<div class="kpi-head"><span class="kpi-label">' + esc(label) + '</span></div>' +
             '<div class="kpi-value">' + value + '</div>' +
             '<div class="kpi-sub">' + esc(sub) + '</div>' +
             '</article>';
+    }
+
+    function fillDatabaseSelect(select, databases) {
+        if (!select) {
+            return;
+        }
+        const current = select.value;
+        select.innerHTML = '<option value="">All databases</option>' +
+            databases.map((database) =>
+                '<option value="' + esc(database.database) + '">' + esc(database.database) +
+                ' (' + fmtInt(database.tables + database.views + database.dictionaries) + ')</option>'
+            ).join('');
+        if (current && databases.some((database) => database.database === current)) {
+            select.value = current;
+        }
     }
 
     function renderMetadataOverview(overview) {
@@ -1214,29 +1257,23 @@
             metadataKpi('Columns', fmtInt(overview.columnCount),
                 fmtInt(overview.databaseCount) + ' databases'),
             metadataKpi('Naming violations', fmtInt(overview.namingViolations),
-                overview.namingPattern || 'naming standard'),
+                fmtInt(overview.namingPrefixViolations) + ' prefix · ' +
+                fmtInt(overview.namingSuffixViolations) + ' suffix'),
             metadataKpi('Missing descriptions', fmtInt(missingDescriptions),
-                fmtInt(overview.missingTableComments) + ' tables · ' +
+                fmtInt(overview.missingTableComments) + ' objects · ' +
                 fmtInt(overview.missingColumnComments) + ' columns'),
             metadataKpi('Governance alerts', fmtInt(overview.alertCount),
                 'naming and description findings')
         ].join('');
 
-        $('metadataNaming').textContent = overview.namingPattern || '—';
+        $('metadataNaming').textContent = overview.namingRule || overview.namingPattern || '—';
+        $('metadataNaming').title = overview.namingRule || overview.namingPattern || '';
         $('metadataDbBadge').textContent = fmtInt(overview.databaseCount) + ' databases';
         renderMetadataDatabases(overview.databases || []);
         renderMetadataUsers(overview);
 
-        const select = $('metadataDbFilter');
-        const current = select.value;
-        select.innerHTML = '<option value="">All databases</option>' +
-            (overview.databases || []).map((database) =>
-                '<option value="' + esc(database.database) + '">' + esc(database.database) +
-                ' (' + fmtInt(database.tables + database.views + database.dictionaries) + ')</option>'
-            ).join('');
-        if (current && (overview.databases || []).some((database) => database.database === current)) {
-            select.value = current;
-        }
+        fillDatabaseSelect($('metadataDbFilter'), overview.databases || []);
+        fillDatabaseSelect($('metadataAlertDbFilter'), overview.databases || []);
 
         if (overview.error) {
             $('metadataObjectsBadge').textContent = 'partial';
@@ -1291,9 +1328,18 @@
 
     function metadataAlertChips(object) {
         const chips = [];
-        if (object.namingViolations > 0) {
-            chips.push('<span class="meta-tag meta-tag--warn">naming ' +
-                fmtInt(object.namingViolations) + '</span>');
+        const prefix = object.namingPrefixViolations || 0;
+        const suffix = object.namingSuffixViolations || 0;
+        const columnNaming = Math.max(0, (object.namingViolations || 0) - prefix - suffix);
+        if (prefix > 0) {
+            chips.push('<span class="meta-tag meta-tag--warn">prefix</span>');
+        }
+        if (suffix > 0) {
+            chips.push('<span class="meta-tag meta-tag--warn">suffix</span>');
+        }
+        if (columnNaming > 0) {
+            chips.push('<span class="meta-tag meta-tag--warn">column naming ' +
+                fmtInt(columnNaming) + '</span>');
         }
         if (object.missingTableComment) {
             chips.push('<span class="meta-tag meta-tag--warn">no table desc</span>');
@@ -1333,6 +1379,33 @@
             '<td class="num">' + fmtBytes(object.bytes) + '</td>' +
             '<td>' + metadataAlertChips(object) + '</td>' +
             '<td>' + (object.comment ? esc(object.comment) : '<span class="muted">—</span>') + '</td>' +
+            '</tr>').join('');
+    }
+
+    function renderMetadataAlerts(report) {
+        const body = $('metadataAlertBody');
+        const alerts = report.alerts || [];
+        $('metadataAlertBadge').textContent = report.error
+            ? 'unavailable'
+            : fmtInt(report.total) + (report.total === 1 ? ' alert' : ' alerts');
+
+        if (report.error) {
+            body.innerHTML = '<tr><td colspan="4" class="empty">' + esc(report.error) + '</td></tr>';
+            return;
+        }
+        if (!alerts.length) {
+            body.innerHTML = '<tr><td colspan="4" class="empty">' +
+                'No governance alerts for this selection.</td></tr>';
+            return;
+        }
+
+        body.innerHTML = alerts.map((alert) => '<tr>' +
+            '<td class="mono"><span class="db">' + esc(alert.database) + '.</span>' +
+            esc(alert.object) + '</td>' +
+            '<td class="mono">' + (alert.column ? esc(alert.column)
+                : '<span class="muted">—</span>') + '</td>' +
+            '<td><span class="meta-tag meta-tag--warn">' + esc(alert.type) + '</span></td>' +
+            '<td class="metadata-alert-text">' + esc(alert.message) + '</td>' +
             '</tr>').join('');
     }
 
@@ -1574,6 +1647,8 @@
         document.querySelector('[data-metadata-close]').addEventListener('click', closeMetadata);
         $('metadataDbFilter').addEventListener('change', loadMetadataObjects);
         $('metadataType').addEventListener('change', loadMetadataObjects);
+        $('metadataAlertDbFilter').addEventListener('change', loadMetadataAlerts);
+        $('metadataAlertTypeFilter').addEventListener('change', loadMetadataAlerts);
         let metadataSearchTimer = null;
         $('metadataSearch').addEventListener('input', () => {
             clearTimeout(metadataSearchTimer);

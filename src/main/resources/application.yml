@@ -47,8 +47,19 @@ anomaly:
   cache-ttl: 30s
 
 metadata:
-  # snake_case by default; table and column names outside this pattern raise a naming alert
+  # snake_case by default; column names outside this pattern raise a naming alert
   naming-pattern: "^[a-z][a-z0-9_]*$"
+  # every table/view name must start with one of these warehouse layer prefixes
+  naming-prefixes:
+    - stg_
+    - dwd_
+    - dws_
+    - ads_
+    - dim_
+  # suffix required by object kind: view, materialized view, replicated MergeTree table
+  view-suffix: "_v"
+  materialized-view-suffix: "_mv"
+  replicated-table-suffix: "_rmt"
   # upper bound of objects loaded per request (columns are capped at 20x this value)
   max-objects: 2000
   cache-ttl: 60s

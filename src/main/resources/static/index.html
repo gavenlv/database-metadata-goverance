@@ -476,6 +476,47 @@
         </div>
     </section>
 
+    <section class="panel">
+        <header class="panel-head">
+            <div>
+                <h2>Governance alerts</h2>
+                <p>Naming prefix/suffix and missing description findings, filterable by database</p>
+            </div>
+            <div class="metadata-filters">
+                <select id="metadataAlertDbFilter" aria-label="Filter alerts by database">
+                    <option value="">All databases</option>
+                </select>
+                <select id="metadataAlertTypeFilter" aria-label="Filter by alert type">
+                    <option value="all">All alerts</option>
+                    <option value="naming">Naming</option>
+                    <option value="description">Missing descriptions</option>
+                    <option value="naming_prefix">Prefix</option>
+                    <option value="naming_suffix">Suffix</option>
+                    <option value="missing_table_comment">Table description</option>
+                    <option value="missing_column_comment">Column description</option>
+                </select>
+                <span class="panel-badge" id="metadataAlertBadge">—</span>
+            </div>
+        </header>
+        <div class="table-wrap table-wrap--tall">
+            <table>
+                <thead>
+                <tr>
+                    <th>Object</th>
+                    <th>Column</th>
+                    <th>Type</th>
+                    <th>Message</th>
+                </tr>
+                </thead>
+                <tbody id="metadataAlertBody">
+                <tr>
+                    <td colspan="4" class="empty">Loading alerts…</td>
+                </tr>
+                </tbody>
+            </table>
+        </div>
+    </section>
+
     <div class="section-title">Cluster</div>
 
     <section class="split-grid">

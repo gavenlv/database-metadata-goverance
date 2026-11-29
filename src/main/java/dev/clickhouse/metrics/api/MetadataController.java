@@ -1,5 +1,6 @@
 package dev.clickhouse.metrics.api;
 
+import dev.clickhouse.metrics.api.dto.MetadataAlertReport;
 import dev.clickhouse.metrics.api.dto.MetadataObjectDetail;
 import dev.clickhouse.metrics.api.dto.MetadataObjectReport;
 import dev.clickhouse.metrics.api.dto.MetadataOverview;
@@ -42,6 +43,17 @@ public class MetadataController {
                                         @RequestParam(required = false) String search,
                                         @RequestParam(defaultValue = "100") int limit) {
         return metadataService.objects(database, type, search, limit);
+    }
+
+    /**
+     * Naming and description alerts, optionally narrowed to one database and alert type.
+     * Example: /api/metadata/alerts?database=analytics&type=naming
+     */
+    @GetMapping("/alerts")
+    public MetadataAlertReport alerts(@RequestParam(required = false) String database,
+                                      @RequestParam(defaultValue = "all") String type,
+                                      @RequestParam(defaultValue = "200") int limit) {
+        return metadataService.alerts(database, type, limit);
     }
 
     /**

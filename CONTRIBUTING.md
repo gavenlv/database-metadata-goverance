@@ -63,6 +63,7 @@ src/main/java/dev/clickhouse/metrics/
       WorkloadSql.java                工作负载 SQL
     metadata/
       MetadataService.java            对象清单、命名/注释告警、按用户对象统计
+      NamingRules.java                分层前缀 + 类型后缀 + 列命名规则
       MetadataSql.java                元数据 SQL
   clickhouse/
     QueryGateway.java                 单节点查询端口
@@ -79,7 +80,7 @@ src/main/java/dev/clickhouse/metrics/
     ClickHouseProperties.java         节点、超时、采样、凭据文件
     AnomalyProperties.java            异常阈值与窗口
     WorkloadProperties.java           工作负载阈值与缓存
-    MetadataProperties.java           命名规范、对象上限与缓存
+    MetadataProperties.java           分层前缀/类型后缀、列命名规范、对象上限与缓存
 src/main/resources/
   application.yml                     默认配置
   static/
@@ -91,7 +92,7 @@ src/test/java/dev/clickhouse/metrics/
   clickhouse/                         UT：解析、凭据热加载
   service/                            UT：指标与异常门面
   service/workload/                   UT：用户/数据库/低效查询
-  service/metadata/                   UT：对象清单、告警与按用户统计
+  service/metadata/                   UT：对象清单、命名/描述告警、按库筛选与按用户统计
   support/FakeClickHouseServer.java   测试用 ClickHouse HTTP 假服务
   acceptance/                         AT：正常与 query_log 缺失两套
 helm/clickhouse-metrics/              Helm Chart
@@ -203,8 +204,8 @@ intDiv(toUnixTimestamp(event_time), bucketSeconds) * bucketSeconds AS bucket
 | 对象清单 | `system.tables`（类型、引擎、行数、大小、注释、DDL） |
 | 列清单 | `system.columns`（类型、默认值、注释、主键/排序键） |
 | 按用户对象数 | `system.query_log` 的 `tables` 数组，`uniqExact(arrayJoin(tables))` |
-| 命名告警 | 表名/列名不匹配 `metadata.naming-pattern` |
-| 注释告警 | `comment` 为空（表级与列级分别统计） |
+| 命名告警 | 对象名缺少分层前缀（`stg_/dwd_/dws_/ads_/dim_`）或类型后缀（`_v`/`_mv`/`_rmt`）；列名不匹配 `metadata.naming-pattern` |
+| 注释告警 | `comment` 为空（表/视图级与列级分别统计） |
 
 - ClickHouse 不记录对象 owner；“每用户对象数”表示窗口内该用户访问过的去重对象数。
 - `query_log` 不可用时，对象清单仍然返回，`usageAvailable=false` 且 `usageError` 说明原因。
@@ -315,6 +316,7 @@ flowchart TB
 | GET | `/api/metadata/overview` | `hours`(24) | 对象/列/存储汇总、命名与注释告警、按库汇总、按用户对象数 |
 | GET | `/api/metadata/objects` | `database`(可选)、`type`(all)、`search`、`limit`(100) | 对象清单与告警摘要 |
 | GET | `/api/metadata/objects/{database}/{table}` | 无 | DDL、列定义与告警明细；不存在返回 404 |
+| GET | `/api/metadata/alerts` | `database`(可选)、`type`(all)、`limit`(200) | 命名与描述告警列表，可按库/类型过滤 |
 
 ### 6.5 约定
 
@@ -463,7 +465,7 @@ mvn -Dtest=DegradedApiAcceptanceTest test
 | `UserDrilldownServiceTest` | 单用户按库拆分、最慢查询排序、query_log 缺失降级 |
 | `DatabaseWorkloadServiceTest` | 存储、活跃与历史数据库合并 |
 | `LowPerformanceServiceTest` | 低效查询排序与比例、数据库转义、query_log 缺失 |
-| `MetadataServiceTest` | 对象/列/告警汇总、类型与搜索过滤、详情 DDL、未知对象、query_log 缺失降级 |
+| `MetadataServiceTest` | 对象/列/告警汇总、分层前缀与类型后缀规则、按库/类型/搜索过滤、告警列表按库筛选、详情 DDL、未知对象、query_log 缺失降级 |
 
 UT 原则：
 

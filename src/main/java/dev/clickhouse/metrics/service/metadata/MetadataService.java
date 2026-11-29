@@ -1,6 +1,8 @@
 package dev.clickhouse.metrics.service.metadata;
 
 import dev.clickhouse.metrics.api.dto.MetadataAlert;
+import dev.clickhouse.metrics.api.dto.MetadataAlertItem;
+import dev.clickhouse.metrics.api.dto.MetadataAlertReport;
 import dev.clickhouse.metrics.api.dto.MetadataColumn;
 import dev.clickhouse.metrics.api.dto.MetadataDatabase;
 import dev.clickhouse.metrics.api.dto.MetadataObject;
@@ -15,8 +17,6 @@ import dev.clickhouse.metrics.config.ClickHouseProperties;
 import dev.clickhouse.metrics.config.MetadataProperties;
 import dev.clickhouse.metrics.util.Rows;
 import dev.clickhouse.metrics.util.TtlCache;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.util.ArrayList;
@@ -27,8 +27,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.regex.Pattern;
-import java.util.regex.PatternSyntaxException;
 
 /**
  * Metadata governance: object inventory from {@code system.tables}/{@code system.columns},
@@ -41,16 +39,16 @@ import java.util.regex.PatternSyntaxException;
 @Service
 public class MetadataService {
 
-    private static final Logger log = LoggerFactory.getLogger(MetadataService.class);
     private static final int MAX_ALERTS_PER_OBJECT = 12;
 
     private final QueryGateway gateway;
     private final ClusterQueryExecutor runner;
     private final ClickHouseProperties properties;
     private final MetadataProperties config;
-    private final Pattern namingPattern;
+    private final NamingRules namingRules;
     private final TtlCache<String, MetadataOverview> overviewCache;
     private final TtlCache<String, MetadataObjectReport> objectsCache;
+    private final TtlCache<String, MetadataAlertReport> alertsCache;
 
     public MetadataService(QueryGateway gateway, ClusterQueryExecutor runner,
                            ClickHouseProperties properties, MetadataProperties config) {
@@ -58,9 +56,10 @@ public class MetadataService {
         this.runner = runner;
         this.properties = properties;
         this.config = config;
-        this.namingPattern = compile(config.namingPattern());
+        this.namingRules = new NamingRules(config);
         this.overviewCache = new TtlCache<>(config.cacheTtl());
         this.objectsCache = new TtlCache<>(config.cacheTtl());
+        this.alertsCache = new TtlCache<>(config.cacheTtl());
     }
 
     /**
@@ -82,6 +81,20 @@ public class MetadataService {
         String term = Rows.blankToNull(search);
         String key = "objects:" + db + ":" + typeFilter + ":" + term + ":" + clampedLimit;
         return objectsCache.getOrLoad(key, () -> loadObjects(db, typeFilter, term, clampedLimit));
+    }
+
+    /**
+     * Governance alerts for every scanned object, filtered by database and alert type.
+     * Supported types: {@code all}, {@code naming}, {@code description} and the concrete
+     * alert types ({@code naming_prefix}, {@code naming_suffix}, {@code naming},
+     * {@code missing_table_comment}, {@code missing_column_comment}).
+     */
+    public MetadataAlertReport alerts(String database, String type, int limit) {
+        int clampedLimit = Math.clamp(limit, 1, 5_000);
+        String db = Rows.blankToNull(database);
+        String filter = normalizeAlertType(type);
+        String key = "alerts:" + db + ":" + filter + ":" + clampedLimit;
+        return alertsCache.getOrLoad(key, () -> loadAlerts(db, filter, clampedLimit));
     }
 
     /**
@@ -111,7 +124,7 @@ public class MetadataService {
                             object.row().createTableQuery(),
                             object.row().modifiedAt(),
                             evaluation.namingViolations() == 0,
-                            config.namingPattern(),
+                            namingRules.columnPatternText(),
                             List.copyOf(evaluation.columns()),
                             List.copyOf(evaluation.alerts()),
                             cluster.error());
@@ -132,6 +145,8 @@ public class MetadataService {
         long totalRows = 0;
         long alertCount = 0;
         long namingViolations = 0;
+        long namingPrefixViolations = 0;
+        long namingSuffixViolations = 0;
         long missingTableComments = 0;
         long missingColumnComments = 0;
 
@@ -159,6 +174,8 @@ public class MetadataService {
             totalRows += rows;
             alertCount += object.alertCount();
             namingViolations += object.namingViolations();
+            namingPrefixViolations += object.namingPrefixViolations();
+            namingSuffixViolations += object.namingSuffixViolations();
             missingTableComments += object.missingTableComment() ? 1 : 0;
             missingColumnComments += object.missingColumnComments();
 
@@ -166,6 +183,8 @@ public class MetadataService {
             database.bytes += bytes;
             database.rows += rows;
             database.namingViolations += object.namingViolations();
+            database.namingPrefixViolations += object.namingPrefixViolations();
+            database.namingSuffixViolations += object.namingSuffixViolations();
             database.missingTableComments += object.missingTableComment() ? 1 : 0;
             database.missingColumnComments += object.missingColumnComments();
             database.alertCount += object.alertCount();
@@ -190,9 +209,12 @@ public class MetadataService {
                 totalRows,
                 alertCount,
                 namingViolations,
+                namingPrefixViolations,
+                namingSuffixViolations,
                 missingTableComments,
                 missingColumnComments,
                 config.namingPattern(),
+                config.namingRule(),
                 usage.available(),
                 usage.error(),
                 databases,
@@ -388,6 +410,8 @@ public class MetadataService {
                 object.row().comment(),
                 evaluation.namingViolations() == 0,
                 evaluation.namingViolations(),
+                evaluation.namingPrefixViolations(),
+                evaluation.namingSuffixViolations(),
                 evaluation.missingColumnComments(),
                 evaluation.missingTableComment(),
                 evaluation.alertCount(),
@@ -398,22 +422,28 @@ public class MetadataService {
         List<MetadataColumn> columns = new ArrayList<>();
         List<MetadataAlert> alerts = new ArrayList<>();
         String qualified = qualified(object.row().database(), object.row().name());
-        long namingViolations = 0;
+        long columnNamingViolations = 0;
+        long namingPrefixViolations = 0;
+        long namingSuffixViolations = 0;
         long missingColumnComments = 0;
         boolean missingTableComment = isBlank(object.row().comment());
 
-        if (!matchesNaming(object.row().name())) {
-            namingViolations++;
-            alerts.add(new MetadataAlert(MetadataAlert.NAMING, "warn", qualified, null,
-                    "Table name does not match the naming standard"));
+        for (NamingRules.Violation violation :
+                namingRules.objectViolations(object.row().name(), object.row().engine())) {
+            if (MetadataAlert.NAMING_PREFIX.equals(violation.type())) {
+                namingPrefixViolations++;
+            } else if (MetadataAlert.NAMING_SUFFIX.equals(violation.type())) {
+                namingSuffixViolations++;
+            }
+            alerts.add(new MetadataAlert(violation.type(), "warn", qualified, null, violation.message()));
         }
         if (missingTableComment) {
             alerts.add(new MetadataAlert(MetadataAlert.MISSING_TABLE_COMMENT, "warn", qualified, null,
-                    "Table has no description"));
+                    "Object has no description"));
         }
 
         for (ColumnRow column : object.columns) {
-            boolean namingOk = matchesNaming(column.name());
+            boolean namingOk = namingRules.columnOk(column.name());
             columns.add(new MetadataColumn(
                     column.name(),
                     column.type(),
@@ -424,9 +454,9 @@ public class MetadataService {
                     column.inSortingKey(),
                     namingOk));
             if (!namingOk) {
-                namingViolations++;
+                columnNamingViolations++;
                 alerts.add(new MetadataAlert(MetadataAlert.NAMING, "warn", qualified, column.name(),
-                        "Column name does not match the naming standard"));
+                        "Column name does not match " + namingRules.columnPatternText()));
             }
             if (isBlank(column.comment())) {
                 missingColumnComments++;
@@ -435,13 +465,49 @@ public class MetadataService {
             }
         }
 
+        long namingViolations = namingPrefixViolations + namingSuffixViolations + columnNamingViolations;
         long alertCount = namingViolations + (missingTableComment ? 1 : 0) + missingColumnComments;
-        return new Evaluation(columns, alerts, namingViolations, missingColumnComments,
-                missingTableComment, alertCount);
+        return new Evaluation(columns, alerts, namingViolations, namingPrefixViolations,
+                namingSuffixViolations, missingColumnComments, missingTableComment, alertCount);
     }
 
-    private boolean matchesNaming(String name) {
-        return name != null && !name.isEmpty() && namingPattern.matcher(name).matches();
+    private MetadataAlertReport loadAlerts(String database, String type, int limit) {
+        ClusterObjects cluster = readObjects(database, null);
+        List<MetadataAlertItem> matching = new ArrayList<>();
+        Map<String, Long> counts = new LinkedHashMap<>();
+
+        for (MergedObject object : cluster.objects()) {
+            for (MetadataAlert alert : evaluate(object).alerts()) {
+                counts.merge(alert.type(), 1L, Long::sum);
+                if (!matchesAlertType(alert.type(), type)) {
+                    continue;
+                }
+                matching.add(new MetadataAlertItem(object.row().database(), object.row().name(),
+                        alert.type(), alert.severity(), alert.column(), alert.message()));
+            }
+        }
+
+        matching.sort(Comparator.comparing(MetadataAlertItem::type)
+                .thenComparing(MetadataAlertItem::database)
+                .thenComparing(MetadataAlertItem::object)
+                .thenComparing(item -> item.column() == null ? "" : item.column()));
+        List<MetadataAlertItem> limited = matching.size() <= limit
+                ? matching
+                : List.copyOf(matching.subList(0, limit));
+
+        return new MetadataAlertReport(database, type, matching.size(), counts,
+                List.copyOf(limited), cluster.error());
+    }
+
+    private static boolean matchesAlertType(String alertType, String filter) {
+        if (filter == null || "all".equals(filter)) {
+            return true;
+        }
+        return switch (filter) {
+            case "naming" -> alertType.startsWith("naming");
+            case "description" -> alertType.endsWith("_comment");
+            default -> filter.equals(alertType);
+        };
     }
 
     private boolean matchesSearch(MetadataObject object, String term) {
@@ -461,6 +527,18 @@ public class MetadataService {
         String normalized = type.trim().toLowerCase(Locale.ROOT);
         return switch (normalized) {
             case "table", "view", "dictionary" -> normalized;
+            default -> "all";
+        };
+    }
+
+    private static String normalizeAlertType(String type) {
+        if (type == null || type.isBlank()) {
+            return "all";
+        }
+        String normalized = type.trim().toLowerCase(Locale.ROOT);
+        return switch (normalized) {
+            case "naming", "description", "naming_prefix", "naming_suffix",
+                 "missing_table_comment", "missing_column_comment" -> normalized;
             default -> "all";
         };
     }
@@ -505,16 +583,6 @@ public class MetadataService {
         return candidate.compareTo(current) > 0 ? candidate : current;
     }
 
-    private static Pattern compile(String pattern) {
-        try {
-            return Pattern.compile(pattern);
-        } catch (PatternSyntaxException e) {
-            log.warn("Invalid metadata naming pattern '{}', falling back to {}", pattern,
-                    MetadataProperties.DEFAULT_NAMING_PATTERN);
-            return Pattern.compile(MetadataProperties.DEFAULT_NAMING_PATTERN);
-        }
-    }
-
     private record TableRow(String database, String name, String engine, long rows, long bytes,
                             String comment, String modifiedAt, String createTableQuery) {
     }
@@ -532,7 +600,8 @@ public class MetadataService {
     }
 
     private record Evaluation(List<MetadataColumn> columns, List<MetadataAlert> alerts,
-                              long namingViolations, long missingColumnComments,
+                              long namingViolations, long namingPrefixViolations,
+                              long namingSuffixViolations, long missingColumnComments,
                               boolean missingTableComment, long alertCount) {
     }
 
@@ -579,6 +648,8 @@ public class MetadataService {
         private long bytes;
         private long rows;
         private long namingViolations;
+        private long namingPrefixViolations;
+        private long namingSuffixViolations;
         private long missingTableComments;
         private long missingColumnComments;
         private long alertCount;
@@ -589,7 +660,8 @@ public class MetadataService {
 
         private MetadataDatabase toDto() {
             return new MetadataDatabase(database, tables, views, dictionaries, columns, bytes, rows,
-                    namingViolations, missingTableComments, missingColumnComments, alertCount);
+                    namingViolations, namingPrefixViolations, namingSuffixViolations,
+                    missingTableComments, missingColumnComments, alertCount);
         }
     }
 

@@ -595,6 +595,24 @@
                 ]
             },
             {
+                id: 'metadata-alerts',
+                group: 'Metadata',
+                method: 'GET',
+                path: '/api/metadata/alerts',
+                desc: 'Naming prefix/suffix and missing description alerts, filterable by database and type.',
+                params: [
+                    {name: 'database', type: 'text', default: '', placeholder: 'optional'},
+                    {
+                        name: 'type',
+                        type: 'select',
+                        default: 'all',
+                        options: ['all', 'naming', 'description', 'naming_prefix', 'naming_suffix',
+                            'missing_table_comment', 'missing_column_comment']
+                    },
+                    {name: 'limit', type: 'number', default: '200', min: 1, max: 5000}
+                ]
+            },
+            {
                 id: 'metadata-object',
                 group: 'Metadata',
                 method: 'GET',
